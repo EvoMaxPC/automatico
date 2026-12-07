@@ -7,9 +7,9 @@ local **offline**, con el juego lanzado con `-insecure` (sin VAC).
 El agente percibe el juego únicamente mediante **Game State Integration (GSI,
 oficial)** y **captura de pantalla**, y actúa con **inputs simulados** de
 teclado y ratón. Hoy el proyecto incluye la configuración, los chequeos de
-seguridad, el receptor de GSI y un grabador de estados (`gsi.jsonl`); la
-captura de pantalla, el control de input y la lógica del agente todavía no
-están implementados.
+seguridad, el receptor de GSI, el grabador de estados (`gsi.jsonl`) y la
+captura pasiva de pantalla con medición de FPS; el control de input y la
+lógica del agente todavía no están implementados.
 
 ## Reglas de seguridad (estrictas)
 
@@ -45,12 +45,17 @@ agente se niega a arrancar.
 │   ├── safety.py             # chequeos de seguridad
 │   ├── logging_setup.py      # logging a consola y a logs/app.log
 │   ├── main.py               # CLI con typer
-│   └── gsi/
+│   ├── gsi/
+│   │   ├── __init__.py
+│   │   ├── models.py         # modelos pydantic tolerantes del payload GSI
+│   │   ├── cfg.py            # genera gamestate_integration_cs2bot.cfg
+│   │   ├── server.py         # receptor HTTP local (solo stdlib)
+│   │   └── recorder.py       # graba estados a runs/<fecha>/gsi.jsonl
+│   └── capture/
 │       ├── __init__.py
-│       ├── models.py         # modelos pydantic tolerantes del payload GSI
-│       ├── cfg.py            # genera gamestate_integration_cs2bot.cfg
-│       ├── server.py         # receptor HTTP local (solo stdlib)
-│       └── recorder.py       # graba estados a runs/<fecha>/gsi.jsonl
+│       ├── fps.py            # FPSMeter y FrameLimiter
+│       ├── screen.py         # captura pasiva con mss
+│       └── stream.py         # generador iter_frames
 ├── tests/
 │   ├── fixtures/
 │   │   └── gsi_sample.json   # payload realista de GSI de CS2
@@ -58,7 +63,10 @@ agente se niega a arrancar.
 │   ├── test_gsi_models.py
 │   ├── test_gsi_cfg.py
 │   ├── test_gsi_server.py
-│   └── test_gsi_recorder.py
+│   ├── test_gsi_recorder.py
+│   ├── test_fps.py
+│   ├── test_capture_screen.py
+│   └── test_capture_stream.py
 └── scripts/
     └── .gitkeep
 ```
@@ -232,3 +240,69 @@ Imprime una línea resumida por cada estado recibido:
 python -m cs2bot.main gsi-listen --seconds 30
 python -m cs2bot.main gsi-listen --no-record
 ```
+
+## Captura de pantalla
+
+La captura es **pasiva**: solo se lee la imagen del monitor con `mss`
+(`ScreenCapture.grab()`), sin leer memoria del juego ni inyectar nada.
+Se mantiene en `capture.screen` y se expone en la CLI.
+
+### Medir rendimiento con `capture-bench`
+
+```bash
+python -m cs2bot.main capture-bench --seconds 10
+# guardar el último frame para verificar encuadre
+python -m cs2bot.main capture-bench --seconds 5 --save-last /tmp/ultimo.png
+```
+
+El comando pasa primero por `assert_safe_environment()` (se niega si CS2
+corre sin `-insecure`). Captura a `capture.target_fps` durante N segundos,
+imprime el FPS en vivo **una vez por segundo** y al final muestra:
+
+- frames totales, tiempo total y **FPS promedio**
+- **FPS ventana min/max** (muestras por segundo, ventana 60)
+- **tiempo medio de `grab()` en ms** y **p95 en ms**
+- tamaño del monitor y tamaño de salida (`capture.width` x `height`)
+
+Apuntá a **>= 30 FPS a 1280x720** (lo que usa el modelo por defecto).
+Si el FPS es bajo, bajá la resolución del juego o cerrá aplicaciones que
+compitan por GPU.
+
+> **Recomendación:** ejecutá CS2 en **modo ventana sin bordes (borderless)**
+> o en ventana a la resolución del monitor. Así evitas recortes, el
+> redimensionado es mínimo y el FPS de captura es más estable.
+
+Si no hay pantalla (servidor headless o `$DISPLAY` ausente), el comando
+termina con mensaje claro y código `1`, sin traceback:
+
+```
+Error de captura: No se pudo inicializar la captura de pantalla: ...
+```
+
+### Juntar imágenes con `capture-snap`
+
+Para el futuro detector (Paso 4) podés juntar frames etiquetables:
+
+```bash
+python -m cs2bot.main capture-snap --count 5 --interval 1.0
+# carpeta explícita
+python -m cs2bot.main capture-snap --count 20 --interval 0.5 --out-dir data/frames/mis_fotos
+```
+
+Guarda PNG numerados `frame_000001.png` ... en
+`data/frames/<YYYYmmdd_HHMMSS>/` por defecto (`data/` ya está en
+`.gitignore`). También respeta `assert_safe_environment()` y maneja
+`Ctrl+C` y `CaptureError` sin traceback.
+
+### Arquitectura del módulo
+
+- `FPSMeter(window, clock)`: promedio móvil de FPS, `tick()` + `fps`.
+- `FrameLimiter(target_fps, clock, sleep)`: `wait()` duerme
+  `intervalo - tiempo_consumido`, no intervalo fijo.
+- `ScreenCapture(config)`: usa `capture.monitor` (índice mss, 1 = primario)
+  y `width`/`height`; si el monitor es de otro tamaño lo redimensiona con
+  `cv2.INTER_AREA`. Valida el índice en el constructor y lista los
+  disponibles si no existe. No comparte `mss` entre threads (se crea
+  perezoso por thread).
+- `iter_frames(capture, target_fps, max_frames, max_seconds)`: generador
+  simple que respeta `FrameLimiter`.
