@@ -171,6 +171,7 @@ def test_launch_options_contains_insecure() -> None:
     opts = render_launch_options(cfg)
     assert "-insecure" in opts
     assert "-novid" in opts
+    assert "-console" in opts
     assert "-windowed" in opts
     assert "-noborder" in opts
     assert f"-w {cfg.capture.width}" in opts
@@ -180,6 +181,7 @@ def test_launch_options_contains_insecure() -> None:
     assert "-windowed" not in opts2
     assert "-noborder" not in opts2
     assert "-insecure" in opts2
+    assert "-console" in opts2
 
 
 def test_cli_difficulty_9_fails() -> None:
@@ -222,6 +224,7 @@ def test_cli_launch_options() -> None:
     result = runner.invoke(app, ["launch-options"])
     assert result.exit_code == 0
     assert "-insecure" in result.output
+    assert "-console" in result.output
 
 
 def test_cli_overrides_and_none_ignored() -> None:

@@ -424,7 +424,7 @@ python -m cs2bot.main launch-options
 2. **Launch options** (siempre incluye `-insecure`):
    ```bash
    python -m cs2bot.main launch-options
-   # ejemplo: -insecure -novid -windowed -noborder -w 1280 -h 720
+   # ejemplo: -insecure -novid -console -windowed -noborder -w 1280 -h 720
    ```
    Pegá esa línea en Steam → Propiedades de CS2 → Opciones de lanzamiento.
 3. En la **consola del menú principal** (`~`), ejecutá:
