@@ -746,6 +746,165 @@ def input_test(
         raise typer.Exit(code=1) from exc
 
 
+@app.command("match-cfg")
+def match_cfg(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    preset: str = typer.Option(
+        "dm",
+        "--preset",
+        help="Preset: dm, comp o duel.",
+    ),
+    map_name: str | None = typer.Option(
+        None,
+        "--map",
+        help="Mapa (ej. de_dust2).",
+    ),
+    bots: int | None = typer.Option(
+        None,
+        "--bots",
+        min=1,
+        max=20,
+        help="Cantidad de bots (1-20).",
+    ),
+    difficulty: int | None = typer.Option(
+        None,
+        "--difficulty",
+        min=0,
+        max=3,
+        help="Dificultad de bots (0-3).",
+    ),
+    cheats: bool = typer.Option(
+        False,
+        "--cheats",
+        help="Activar sv_cheats y cvars de prueba.",
+    ),
+    freezetime: int | None = typer.Option(
+        None,
+        "--freezetime",
+        min=0,
+        help="Segundos de freezetime (>=0).",
+    ),
+    roundtime: int | None = typer.Option(
+        None,
+        "--roundtime",
+        min=1,
+        max=60,
+        help="Minutos de roundtime (1-60).",
+    ),
+    warmup: bool = typer.Option(
+        False,
+        "--warmup",
+        help="Activar warmup (30s).",
+    ),
+    out_dir: Path | None = typer.Option(
+        None,
+        "--out-dir",
+        help="Carpeta de salida (por defecto <experiment.output_dir>/match).",
+    ),
+) -> None:
+    """Genera cs2bot_pre.cfg y cs2bot_match.cfg para partida contra bots."""
+    cfg = _load(config_path)
+
+    # Validar preset manualmente para mensaje claro (typer no valida Literal)
+    if preset not in ("dm", "comp", "duel"):
+        typer.secho(
+            f"Preset inválido '{preset}'. Válidos: dm, comp, duel",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    try:
+        from cs2bot.match.cfg import render_launch_options, write_match_cfgs
+        from cs2bot.match.settings import build_settings
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de partida: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        settings = build_settings(
+            preset,
+            map_name=map_name,
+            bots=bots,
+            difficulty=difficulty,
+            cheats=cheats if cheats else None,
+            freezetime=freezetime,
+            roundtime_minutes=roundtime,
+            warmup=warmup if warmup else None,
+        )
+    except Exception as exc:
+        typer.secho(f"Error de configuración de partida: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        pre_path, match_path = write_match_cfgs(settings, output_dir=out_dir)
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except OSError as exc:
+        typer.secho(f"No se pudo escribir los cfg: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    launch_opts = render_launch_options(cfg)
+
+    typer.echo(f"Preset: {preset}  mapa: {settings.map_name}  bots: {settings.bots}  dificultad: {settings.difficulty}")
+    typer.echo(f"Archivos generados:")
+    typer.echo(f"  - {pre_path}")
+    typer.echo(f"  - {match_path}")
+    typer.echo("")
+    typer.echo("Pasos para usarlos (el proyecto nunca escribe en la carpeta del juego):")
+    typer.echo("  1. Copiá ambos .cfg a mano a:")
+    typer.echo("     <Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/")
+    typer.echo("     (en CS2 la carpeta sigue llamándose 'csgo').")
+    typer.echo("  2. Lanzá CS2 con:")
+    typer.echo(f"     {launch_opts}")
+    typer.echo("     (siempre incluye -insecure; el proyecto nunca lanza el juego)")
+    typer.echo("  3. En la consola del menú principal (~), ejecutá:")
+    typer.echo(f"     exec cs2bot_pre")
+    typer.echo(f"     map {settings.map_name}")
+    typer.echo("  4. Al cargar el mapa, en la consola ejecutá:")
+    typer.echo("     exec cs2bot_match")
+    typer.echo("  5. Opcional, en otra terminal:")
+    typer.echo("     python -m cs2bot.main gsi-listen --record")
+    typer.echo("")
+    typer.secho(
+        "Nota: CS2 debe lanzarse con -insecure en un servidor local offline contra bots. "
+        "Nunca usar en matchmaking.",
+        fg=typer.colors.YELLOW,
+    )
+    typer.echo("Nota: los cvars de CS2 cambian entre actualizaciones. 'Unknown command' es inofensivo, pero reportalo.")
+
+
+@app.command("launch-options")
+def launch_options(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    windowed: bool = typer.Option(
+        True,
+        "--windowed/--fullscreen",
+        help="Modo ventana sin bordes.",
+    ),
+) -> None:
+    """Imprime las launch options recomendadas."""
+    cfg = _load(config_path)
+    try:
+        from cs2bot.match.cfg import render_launch_options
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de partida: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    opts = render_launch_options(cfg, windowed=windowed)
+    typer.echo(opts)
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()
