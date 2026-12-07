@@ -7,6 +7,7 @@ import platform
 import signal
 import threading
 import time
+from datetime import datetime
 from pathlib import Path
 
 import typer
@@ -292,6 +293,252 @@ def gsi_listen(
         total = received
     typer.echo(f"Fin: {total} estado(s) recibido(s).")
 
+
+def _percentile(data: list[float], p: float) -> float:
+    """Percentil p (0-100) sin numpy."""
+    if not data:
+        return 0.0
+    sorted_data = sorted(data)
+    k = (len(sorted_data) - 1) * (p / 100)
+    f = int(k)
+    c = min(f + 1, len(sorted_data) - 1)
+    if f == c:
+        return float(sorted_data[f])
+    d0 = sorted_data[f] * (c - k)
+    d1 = sorted_data[c] * (k - f)
+    return float(d0 + d1)
+
+
+@app.command("capture-bench")
+def capture_bench(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    seconds: float = typer.Option(
+        10.0,
+        "--seconds",
+        "-s",
+        min=0.0,
+        help="Duración en segundos.",
+    ),
+    save_last: Path | None = typer.Option(
+        None,
+        "--save-last",
+        help="Ruta donde guardar el último frame como PNG.",
+    ),
+) -> None:
+    """Mide el rendimiento de la captura de pantalla."""
+    cfg = _load(config_path)
+
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        from cs2bot.capture.fps import FPSMeter, FrameLimiter
+        from cs2bot.capture.screen import CaptureError, ScreenCapture
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    import cv2  # type: ignore[import-untyped]
+
+    try:
+        with ScreenCapture(cfg) as cap:
+            try:
+                mon_w, mon_h = cap.monitor_size
+            except Exception as exc:
+                typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1) from exc
+
+            typer.echo(f"Monitor: {mon_w}x{mon_h} -> salida {cfg.capture.width}x{cfg.capture.height} @ {cfg.capture.target_fps} FPS")
+            typer.echo(f"Midiendo durante {seconds:.1f}s...")
+
+            limiter = FrameLimiter(float(cfg.capture.target_fps))
+            fps_meter = FPSMeter(window=60)
+
+            grab_times: list[float] = []
+            fps_samples: list[float] = []
+            total_frames = 0
+            last_frame = None
+
+            start = time.perf_counter()
+            last_print = start
+            deadline = start + float(seconds)
+
+            interrupted = False
+            try:
+                while time.perf_counter() < deadline:
+                    t0 = time.perf_counter()
+                    try:
+                        frame = cap.grab()
+                    except Exception as exc:
+                        typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+                        raise typer.Exit(code=1) from exc
+                    t1 = time.perf_counter()
+                    grab_times.append((t1 - t0) * 1000.0)
+                    last_frame = frame
+                    fps_meter.tick()
+                    total_frames += 1
+
+                    now = time.perf_counter()
+                    if now - last_print >= 1.0:
+                        fps = fps_meter.fps
+                        fps_samples.append(fps)
+                        typer.echo(f"[{now - start:5.1f}s] FPS: {fps:.1f}  frames: {total_frames}")
+                        last_print = now
+
+                    limiter.wait()
+            except KeyboardInterrupt:
+                interrupted = True
+                typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+
+            elapsed = time.perf_counter() - start
+            if elapsed <= 0:
+                elapsed = 1e-6
+
+            avg_fps = total_frames / elapsed if elapsed > 0 else 0.0
+            if fps_samples:
+                fps_min = min(fps_samples)
+                fps_max = max(fps_samples)
+            else:
+                fps_val = fps_meter.fps
+                fps_min = fps_max = fps_val
+
+            grab_mean = sum(grab_times) / len(grab_times) if grab_times else 0.0
+            grab_p95 = _percentile(grab_times, 95) if grab_times else 0.0
+
+            typer.echo("")
+            typer.echo("--- Resultados capture-bench ---")
+            typer.echo(f"Frames totales: {total_frames}")
+            typer.echo(f"Tiempo total: {elapsed:.2f} s")
+            typer.echo(f"FPS promedio: {avg_fps:.1f}")
+            typer.echo(f"FPS ventana min/max: {fps_min:.1f} / {fps_max:.1f}")
+            typer.echo(f"Grab tiempo medio: {grab_mean:.2f} ms")
+            typer.echo(f"Grab p95: {grab_p95:.2f} ms")
+            typer.echo(f"Monitor: {mon_w}x{mon_h}")
+            typer.echo(f"Salida: {cfg.capture.width}x{cfg.capture.height}")
+            typer.echo(f"Target FPS: {cfg.capture.target_fps}")
+
+            if interrupted:
+                typer.echo("Benchmark interrumpido.")
+
+            if save_last is not None and last_frame is not None:
+                try:
+                    save_last.parent.mkdir(parents=True, exist_ok=True)
+                    ok = cv2.imwrite(str(save_last), last_frame)
+                    if ok:
+                        typer.echo(f"Último frame guardado en: {save_last}")
+                    else:
+                        typer.secho(f"No se pudo guardar {save_last}", fg=typer.colors.RED, err=True)
+                except Exception as exc:
+                    typer.secho(f"Error al guardar {save_last}: {exc}", fg=typer.colors.RED, err=True)
+
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("capture-snap")
+def capture_snap(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    count: int = typer.Option(
+        1,
+        "--count",
+        min=1,
+        help="Cantidad de capturas.",
+    ),
+    interval: float = typer.Option(
+        1.0,
+        "--interval",
+        min=0.0,
+        help="Intervalo entre capturas en segundos.",
+    ),
+    out_dir: Path | None = typer.Option(
+        None,
+        "--out-dir",
+        help="Carpeta de salida (por defecto data/frames/<timestamp>/).",
+    ),
+) -> None:
+    """Guarda capturas PNG numeradas para el dataset."""
+    cfg = _load(config_path)
+
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        from cs2bot.capture.screen import CaptureError, ScreenCapture
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    import cv2  # type: ignore[import-untyped]
+
+    if out_dir is None:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        target_dir = PROJECT_ROOT / "data" / "frames" / stamp
+    else:
+        target_dir = Path(out_dir)
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.secho(f"No se pudo crear {target_dir}: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Guardando {count} captura(s) en: {target_dir}")
+
+    try:
+        with ScreenCapture(cfg) as cap:
+            for i in range(count):
+                try:
+                    frame = cap.grab()
+                except Exception as exc:
+                    typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+
+                path = target_dir / f"frame_{i+1:06d}.png"
+                try:
+                    ok = cv2.imwrite(str(path), frame)
+                    if not ok:
+                        typer.secho(f"No se pudo guardar {path}", fg=typer.colors.RED, err=True)
+                        raise typer.Exit(code=1)
+                except Exception as exc:
+                    typer.secho(f"Error al guardar {path}: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+
+                typer.echo(f"Guardado {path} ({cfg.capture.width}x{cfg.capture.height})")
+
+                if interval > 0 and i < count - 1:
+                    try:
+                        time.sleep(interval)
+                    except KeyboardInterrupt:
+                        typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+                        break
+    except KeyboardInterrupt:
+        typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo("Listo.")
 
 
 def main() -> None:
