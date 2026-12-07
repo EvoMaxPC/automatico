@@ -905,6 +905,473 @@ def launch_options(
     typer.echo(opts)
 
 
+@app.command("collect-frames")
+def collect_frames(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    seconds: float = typer.Option(
+        300.0,
+        "--seconds",
+        "-s",
+        min=0.0,
+        help="Segundos a recolectar.",
+    ),
+    interval: float = typer.Option(
+        0.5,
+        "--interval",
+        min=0.0,
+        help="Intervalo entre capturas en segundos.",
+    ),
+    out_dir: Path | None = typer.Option(
+        None,
+        "--out-dir",
+        help="Carpeta de salida (por defecto data/frames/<timestamp>/).",
+    ),
+    min_diff: float = typer.Option(
+        0.02,
+        "--min-diff",
+        min=0.0,
+        max=1.0,
+        help="Diferencia mínima para guardar (0..1).",
+    ),
+    gsi: bool = typer.Option(
+        False,
+        "--gsi/--no-gsi",
+        help="Filtrar por GSI (solo vivo y en partida).",
+    ),
+    max_frames: int | None = typer.Option(
+        None,
+        "--max-frames",
+        min=1,
+        help="Máximo de frames a guardar.",
+    ),
+) -> None:
+    """Recolecta frames con deduplicación y GSI opcional."""
+    cfg = _load(config_path)
+
+    # Manejar emergencia F10 sin romper en Linux
+    emergency = None
+    try:
+        from cs2bot.control.emergency import EmergencyStop
+
+        try:
+            emergency = EmergencyStop(cfg.input.emergency_key)
+            # No iniciar aún; se iniciará si es posible
+            try:
+                emergency.start()
+            except Exception:
+                emergency = None
+        except Exception:
+            emergency = None
+    except Exception:
+        emergency = None
+
+    # Preparar salida
+    if out_dir is None:
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        target_dir = PROJECT_ROOT / "data" / "frames" / stamp
+    else:
+        target_dir = Path(out_dir)
+
+    try:
+        from cs2bot.safety import assert_not_steamapps
+
+        assert_not_steamapps(target_dir)
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        target_dir.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        typer.secho(f"No se pudo crear {target_dir}: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # Inicializar captura
+    try:
+        from cs2bot.capture.screen import CaptureError, ScreenCapture
+    except Exception as exc:
+        typer.secho(f"Error al cargar captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        capture = ScreenCapture(cfg)
+    except Exception as exc:
+        typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # GSI opcional
+    gsi_server = None
+    if gsi:
+        try:
+            from cs2bot.gsi.server import GSIServer
+
+            gsi_server = GSIServer(cfg)
+            gsi_server.start()
+            typer.echo(f"GSI escuchando en http://{cfg.gsi.host}:{gsi_server.port} (filtro activo)")
+        except Exception as exc:
+            typer.secho(f"Error al iniciar GSI: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+
+    # Importar lógica pura
+    try:
+        from cs2bot.collect import frame_difference
+        from cs2bot.collect.collector import _extract_gsi_info, _should_save_gsi
+    except Exception as exc:
+        typer.secho(f"Error al cargar colector: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    import cv2  # type: ignore[import-untyped]
+    import json
+
+    typer.echo(f"Guardando en: {target_dir}")
+    typer.echo(f"Intervalo {interval}s, min-diff {min_diff}, GSI {'on' if gsi else 'off'}")
+    if emergency:
+        typer.echo(f"Presioná {cfg.input.emergency_key} para parar (emergencia)")
+
+    start = time.perf_counter()
+    wall_start = time.time()
+    last_saved = None
+    saved = 0
+    skipped_dup = 0
+    skipped_gsi = 0
+    last_progress = start
+    gsi_warned = False
+    gsi_start = time.time()
+
+    meta_path = target_dir / "meta.jsonl"
+    # Abrir meta
+    try:
+        meta_file = open(meta_path, "w", encoding="utf-8")
+    except OSError as exc:
+        typer.secho(f"No se pudo crear meta.jsonl: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # Context para captura y gsi
+    try:
+        with capture:
+            # Bucle principal
+            while True:
+                now_wall = time.time()
+                now_perf = time.perf_counter()
+                elapsed = now_perf - start
+                if seconds is not None and elapsed >= seconds:
+                    break
+                if max_frames is not None and saved >= max_frames:
+                    break
+                if emergency and emergency.triggered:
+                    typer.echo("\nEmergencia F10 detectada, parando.")
+                    break
+
+                # GSI warning 10s
+                if gsi and not gsi_warned and gsi_server:
+                    if gsi_server.latest() is None and (now_wall - gsi_start) > 10.0:
+                        typer.secho(
+                            "Aún no llegaron datos de GSI en 10s. ¿copiaste el cfg de GSI? ¿CS2 está en partida?",
+                            fg=typer.colors.YELLOW,
+                        )
+                        gsi_warned = True
+
+                # Captura
+                try:
+                    frame = capture.grab()
+                except Exception as exc:
+                    typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+
+                # GSI filtro
+                gsi_info = None
+                if gsi:
+                    state = gsi_server.latest() if gsi_server else None
+                    if not _should_save_gsi(state, now_wall):
+                        skipped_gsi += 1
+                        # Dormir interrumpible
+                        if emergency:
+                            if emergency.wait(timeout=interval):
+                                break
+                        else:
+                            time.sleep(interval)
+                        continue
+                    gsi_info = _extract_gsi_info(state)
+                else:
+                    gsi_info = None
+
+                # Dedup
+                if last_saved is not None:
+                    try:
+                        diff = frame_difference(last_saved, frame)
+                    except Exception:
+                        diff = 1.0
+                    if diff < min_diff:
+                        skipped_dup += 1
+                        if emergency:
+                            if emergency.wait(timeout=interval):
+                                break
+                        else:
+                            time.sleep(interval)
+                        continue
+
+                # Guardar
+                fname = f"frame_{saved+1:06d}.jpg"
+                fpath = target_dir / fname
+                try:
+                    ok = cv2.imwrite(str(fpath), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
+                    if not ok:
+                        raise IOError(f"No se pudo guardar {fpath}")
+                except Exception as exc:
+                    typer.secho(f"Error al guardar {fpath}: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+
+                entry = {"file": fname, "t": round(now_wall - wall_start, 3), "gsi": gsi_info}
+                meta_file.write(json.dumps(entry, ensure_ascii=False) + "\n")
+                meta_file.flush()
+
+                # Guardar copia para dedup
+                try:
+                    last_saved = frame.copy()
+                except Exception:
+                    last_saved = frame
+
+                saved += 1
+
+                # Progreso cada 1s
+                if now_perf - last_progress >= 1.0:
+                    typer.echo(f"[{elapsed:.0f}s] guardados:{saved}  dup:{skipped_dup}  gsi_skip:{skipped_gsi}")
+                    last_progress = now_perf
+
+                # Intervalo
+                if emergency:
+                    if emergency.wait(timeout=interval):
+                        break
+                else:
+                    time.sleep(interval)
+
+    except KeyboardInterrupt:
+        typer.echo("\nInterrumpido por Ctrl+C.")
+    except typer.Exit:
+        raise
+    except Exception as exc:
+        typer.secho(f"Error inesperado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            meta_file.close()
+        except Exception:
+            pass
+        if gsi_server:
+            try:
+                gsi_server.stop()
+            except Exception:
+                pass
+        if emergency:
+            try:
+                emergency.stop()
+            except Exception:
+                pass
+        try:
+            capture.close()
+        except Exception:
+            pass
+
+    typer.echo(f"Resumen: guardados {saved}, duplicados {skipped_dup}, gsi_filtrados {skipped_gsi} en {target_dir}")
+    if saved == 0:
+        typer.secho("No se guardó ningún frame. ¿La deduplicación es muy estricta o el filtro GSI bloquea?", fg=typer.colors.YELLOW)
+
+
+@app.command("label")
+def label(
+    dir: Path = typer.Option(..., "--dir", "-d", help="Carpeta de sesión con imágenes."),
+    only_unreviewed: bool = typer.Option(
+        True,
+        "--only-unreviewed/--all",
+        help="Solo imágenes sin .txt.",
+    ),
+    min_size: int = typer.Option(
+        8,
+        "--min-size",
+        min=1,
+        help="Tamaño mínimo de caja en píxeles.",
+    ),
+) -> None:
+    """Etiquetador YOLO con OpenCV."""
+    # Sin assert_safe_environment (no envía input)
+    p = Path(dir)
+    if not p.exists() or not p.is_dir():
+        typer.secho(f"Directorio no existe: {p}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # Verificar que hay imágenes
+    try:
+        from cs2bot.labeling.store import list_images
+    except Exception as exc:
+        typer.secho(f"Error al cargar etiquetado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    imgs = list_images(p)
+    if not imgs:
+        typer.secho(f"No hay imágenes en {p}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # Intentar GUI
+    try:
+        # Lazy import de cv2.highgui
+        import cv2  # type: ignore[import-untyped]
+
+        # Verificar display disponible (Linux headless)
+        import os
+
+        if os.name != "nt" and "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ:
+            raise RuntimeError("no hay interfaz gráfica disponible (sin DISPLAY)")
+
+        # Intentar crear ventana dummy
+        try:
+            cv2.namedWindow("test_label", cv2.WINDOW_NORMAL)
+            cv2.destroyWindow("test_label")
+        except Exception as exc:
+            raise RuntimeError(f"no hay interfaz gráfica disponible: {exc}") from exc
+    except RuntimeError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        typer.secho(f"no hay interfaz gráfica disponible: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        from cs2bot.labeling.gui import run_label_gui
+    except Exception as exc:
+        typer.secho(f"Error al cargar GUI: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        run_label_gui(p, only_unreviewed=only_unreviewed, min_size=min_size)
+    except RuntimeError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        typer.echo("\nInterrumpido.")
+    except Exception as exc:
+        typer.secho(f"Error en etiquetado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("dataset-stats")
+def dataset_stats(
+    src: Path = typer.Option(..., "--src", help="Carpeta raíz con imágenes (recursivo)."),
+) -> None:
+    """Muestra estadísticas del dataset etiquetado."""
+    p = Path(src)
+    if not p.exists():
+        typer.secho(f"No existe: {p}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        from cs2bot.dataset.stats import dataset_stats as stats_fn
+        from cs2bot.vision.classes import CLASS_NAMES
+    except Exception as exc:
+        typer.secho(f"Error al cargar dataset: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    info = stats_fn(p)
+    if info["errors"]:
+        typer.secho("Errores de validación:", fg=typer.colors.RED, err=True)
+        for e in info["errors"]:
+            typer.echo(f"  {e}", err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(f"Imágenes totales: {info['total']}")
+    typer.echo(f"Revisadas: {info['reviewed_count']}  Sin revisar: {info['unreviewed_count']}")
+    if info["reviewed_count"] > 0:
+        pct_empty = info["empty_images"] / info["reviewed_count"] * 100 if info["reviewed_count"] else 0
+        typer.echo(f"Vacías (negativas): {info['empty_images']} ({pct_empty:.1f}%)")
+    typer.echo(f"Cajas totales: {info['total_boxes']}")
+    for cid, cnt in info["boxes_per_class"].items():
+        typer.echo(f"  {CLASS_NAMES[cid]} ({cid}): {cnt}")
+
+    if info["warnings"]:
+        typer.secho("Avisos:", fg=typer.colors.YELLOW)
+        for w in info["warnings"]:
+            typer.echo(f"  - {w}")
+
+    # Si hay errores, ya salimos arriba
+
+
+@app.command("dataset-prepare")
+def dataset_prepare(
+    src: Path = typer.Option(..., "--src", help="Carpeta raíz con imágenes."),
+    out: Path = typer.Option(..., "--out", help="Carpeta de salida dataset."),
+    val_fraction: float = typer.Option(0.2, "--val-fraction", min=0.0, max=1.0, help="Fracción val."),
+    block_size: int = typer.Option(20, "--block-size", min=1, help="Tamaño de bloque."),
+    seed: int = typer.Option(0, "--seed", help="Seed para split determinista."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="Solo mostrar, no escribir."),
+    force: bool = typer.Option(False, "--force", help="Sobrescribir salida si existe."),
+) -> None:
+    """Prepara dataset YOLO con split por bloques."""
+    p_src = Path(src)
+    p_out = Path(out)
+
+    if not p_src.exists():
+        typer.secho(f"No existe src: {p_src}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        from cs2bot.dataset.prepare import prepare_dataset
+        from cs2bot.dataset.stats import scan_dataset
+    except Exception as exc:
+        typer.secho(f"Error al cargar dataset: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # Validar primero para no crear nada si hay errores
+    scan = scan_dataset(p_src)
+    if scan["errors"]:
+        typer.secho("Errores de validación:", fg=typer.colors.RED, err=True)
+        for e in scan["errors"]:
+            typer.echo(f"  {e}", err=True)
+        raise typer.Exit(code=1)
+
+    try:
+        result = prepare_dataset(
+            p_src, p_out, val_fraction=val_fraction, block_size=block_size, seed=seed, dry_run=dry_run, force=force
+        )
+    except FileExistsError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        typer.secho(f"Error inesperado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    if result.get("errors"):
+        typer.secho("Errores:", fg=typer.colors.RED, err=True)
+        for e in result["errors"]:
+            typer.echo(f"  {e}", err=True)
+        raise typer.Exit(code=1)
+
+    if dry_run:
+        typer.echo(f"[dry-run] revisadas: {result['reviewed']}  bloques: {result['blocks']}")
+        typer.echo(f"  train: {result['train']}  val: {result['val']}  (val_blocks {result['val_blocks']})")
+        if result.get("warnings"):
+            for w in result["warnings"]:
+                typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)
+        return
+
+    if not result.get("created"):
+        typer.secho("No se creó el dataset.", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    typer.echo(f"Dataset creado en {p_out}")
+    typer.echo(f"  train: {result['train']}  val: {result['val']}  bloques: {result['blocks']}")
+    typer.echo(f"  dataset.yaml: {p_out / 'dataset.yaml'}")
+    if result.get("warnings"):
+        for w in result["warnings"]:
+            typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()
