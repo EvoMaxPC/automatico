@@ -9,7 +9,12 @@ import psutil
 import pytest
 
 from cs2bot.config import AppConfig, load_config
-from cs2bot.safety import SafetyError, assert_safe_environment, cs2_has_insecure_flag, is_cs2_running
+from cs2bot.safety import (
+    SafetyError,
+    assert_safe_environment,
+    cs2_has_insecure_flag,
+    is_cs2_running,
+)
 
 
 class FakeProcess:
