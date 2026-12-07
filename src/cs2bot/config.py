@@ -28,7 +28,8 @@ class GsiConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     host: str = Field(default="127.0.0.1", min_length=1)
-    port: int = Field(default=3000, ge=1, le=65535)
+    # 0 = el sistema operativo elige un puerto libre (útil en tests).
+    port: int = Field(default=3000, ge=0, le=65535)
     auth_token: str = Field(min_length=1)
 
 
