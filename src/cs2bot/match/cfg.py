@@ -112,7 +112,7 @@ def write_match_cfgs(
 
 def render_launch_options(config: AppConfig, windowed: bool = True) -> str:
     """Devuelve las launch options recomendadas."""
-    parts = ["-insecure", "-novid"]
+    parts = ["-insecure", "-novid", "-console"]
     if windowed:
         parts.extend(["-windowed", "-noborder"])
     parts.extend(["-w", str(config.capture.width), "-h", str(config.capture.height)])
