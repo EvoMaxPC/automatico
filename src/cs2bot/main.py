@@ -541,6 +541,211 @@ def capture_snap(
     typer.echo("Listo.")
 
 
+@app.command("input-emergency-test")
+def input_emergency_test(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    seconds: float = typer.Option(
+        30.0,
+        "--seconds",
+        "-s",
+        min=0.0,
+        help="Segundos a esperar la tecla de emergencia.",
+    ),
+) -> None:
+    """Prueba solo la tecla de emergencia (no envía entrada)."""
+    cfg = _load(config_path)
+
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        from cs2bot.control.emergency import EmergencyStop
+        from cs2bot.control.errors import InputError
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de control: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    key_name = cfg.input.emergency_key
+    try:
+        emergency = EmergencyStop(key_name)
+    except InputError as exc:
+        typer.secho(f"Error de emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    typer.echo(f"Presioná {key_name} para probar la tecla de emergencia")
+    typer.echo(f"Esperando {seconds:.0f}s... (Ctrl+C para cancelar)")
+
+    try:
+        with emergency:
+            triggered = emergency.wait(timeout=float(seconds))
+            if triggered:
+                typer.secho(
+                    f"¡Emergencia detectada! Tecla {key_name} funciona.",
+                    fg=typer.colors.GREEN,
+                )
+                typer.echo("Soltando todo y saliendo.")
+            else:
+                typer.echo(
+                    f"No se detectó la tecla en {seconds:.0f}s. "
+                    f"Verificá config input.emergency_key ({key_name})."
+                )
+    except KeyboardInterrupt:
+        typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+    except InputError as exc:
+        typer.secho(f"Error de emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("input-test")
+def input_test(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    dry_run: bool = typer.Option(
+        False,
+        "--dry-run",
+        help="No envía entrada real, solo imprime eventos simulados.",
+    ),
+    countdown: int = typer.Option(
+        5,
+        "--countdown",
+        min=0,
+        help="Segundos de cuenta regresiva para enfocar la ventana.",
+    ),
+    allow_any_window: bool = typer.Option(
+        False,
+        "--allow-any-window",
+        help="Permitir cualquier ventana enfocada (solo para probar en Bloc de notas).",
+    ),
+) -> None:
+    """Secuencia corta de entrada para validar el controlador."""
+    cfg = _load(config_path)
+
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    if allow_any_window:
+        typer.secho(
+            "Advertencia: --allow-any-window activo, solo para probar en el Bloc de notas. "
+            "No usar en partida real.",
+            fg=typer.colors.YELLOW,
+        )
+
+    if countdown > 0:
+        typer.echo(f"Enfocá la ventana '{cfg.game.window_title}' en {countdown}s...")
+        for i in range(countdown, 0, -1):
+            typer.echo(f"  {i}...")
+            try:
+                time.sleep(1)
+            except KeyboardInterrupt:
+                typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+                raise typer.Exit(code=0) from None
+        typer.echo("¡Iniciando secuencia!")
+
+    try:
+        from cs2bot.control.controller import build_controller
+        from cs2bot.control.errors import EmergencyStopError, InputError, WindowNotFocusedError
+    except Exception as exc:
+        typer.secho(f"Error al cargar el módulo de control: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        controller = build_controller(cfg, dry_run=dry_run, require_focus=not allow_any_window)
+    except InputError as exc:
+        typer.secho(f"Error de entrada: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        typer.secho(f"Error al inicializar el controlador: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    if dry_run:
+        typer.echo("Modo dry-run: no se enviará entrada real.")
+
+    def _run_sequence(ctrl):  # type: ignore[no-untyped-def]
+        typer.echo("1/5: caminar adelante 0.3s (w)...")
+        ctrl.hold("w", 0.3)
+        typer.echo("   -> w hecho")
+        typer.echo("2/5: mover mouse 60px derecha en pasos...")
+        for _ in range(3):
+            ctrl.mouse_move(20, 0)
+            try:
+                ctrl.pause(0.02)
+            except EmergencyStopError:
+                raise
+        typer.echo("   -> 60px derecha")
+        typer.echo("3/5: mover mouse 60px izquierda en pasos...")
+        for _ in range(3):
+            ctrl.mouse_move(-20, 0)
+            try:
+                ctrl.pause(0.02)
+            except EmergencyStopError:
+                raise
+        typer.echo("   -> 60px izquierda")
+        typer.echo("4/5: salto (space)...")
+        ctrl.tap("space", 0.05)
+        typer.echo("   -> salto hecho")
+        typer.echo("5/5: agacharse 0.3s (ctrl)...")
+        ctrl.hold("ctrl", 0.3)
+        typer.echo("   -> agachado")
+        typer.echo("6/6: click izquierdo...")
+        ctrl.click("left", 0.05)
+        typer.echo("   -> click hecho")
+
+    try:
+        with controller:
+            try:
+                controller._emergency.start()
+            except Exception as exc:
+                typer.secho(f"Error de emergencia: {exc}", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1) from exc
+            _run_sequence(controller)
+            if dry_run:
+                try:
+                    events = controller._backend.events  # type: ignore[attr-defined]
+                    typer.echo("Eventos simulados:")
+                    for ev in events:
+                        typer.echo(f"  {ev}")
+                except Exception:
+                    pass
+            typer.secho("Secuencia completada.", fg=typer.colors.GREEN)
+    except EmergencyStopError as exc:
+        typer.secho(f"EMERGENCIA: {exc}", fg=typer.colors.RED, err=True)
+        typer.echo("Teclas soltadas, saliendo.")
+        raise typer.Exit(code=2) from exc
+    except WindowNotFocusedError as exc:
+        typer.secho(f"Ventana no enfocada: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except InputError as exc:
+        typer.secho(f"Error de entrada: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except KeyboardInterrupt:
+        typer.echo("\nInterrumpido por el usuario (Ctrl+C).")
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+    except Exception as exc:
+        typer.secho(f"Error inesperado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()
