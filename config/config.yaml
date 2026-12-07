@@ -1,0 +1,24 @@
+# Configuración del experimento cs2bot.
+# Este archivo no requiere secretos reales: -insecure ya desactiva VAC y el
+# servidor es local y offline.
+
+game:
+  process_name: "cs2.exe"
+  window_title: "Counter-Strike 2"
+
+gsi:
+  host: "127.0.0.1"
+  port: 3000
+  auth_token: "cs2bot-local-token"
+
+capture:
+  monitor: 1
+  width: 1280
+  height: 720
+  target_fps: 30
+
+input:
+  emergency_key: "f10"
+
+experiment:
+  output_dir: "runs"
