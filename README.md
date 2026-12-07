@@ -7,9 +7,9 @@ local **offline**, con el juego lanzado con `-insecure` (sin VAC).
 El agente percibe el juego únicamente mediante **Game State Integration (GSI,
 oficial)** y **captura de pantalla**, y actúa con **inputs simulados** de
 teclado y ratón. Hoy el proyecto incluye la configuración, los chequeos de
-seguridad, el receptor de GSI, el grabador de estados (`gsi.jsonl`) y la
-captura pasiva de pantalla con medición de FPS; el control de input y la
-lógica del agente todavía no están implementados.
+seguridad, el receptor de GSI, el grabador de estados (`gsi.jsonl`), la
+captura pasiva de pantalla y el controlador de teclado/mouse seguro con
+tecla de emergencia; la lógica del agente todavía no está implementada.
 
 ## Reglas de seguridad (estrictas)
 
@@ -51,11 +51,18 @@ agente se niega a arrancar.
 │   │   ├── cfg.py            # genera gamestate_integration_cs2bot.cfg
 │   │   ├── server.py         # receptor HTTP local (solo stdlib)
 │   │   └── recorder.py       # graba estados a runs/<fecha>/gsi.jsonl
-│   └── capture/
+│   ├── capture/
+│   │   ├── __init__.py
+│   │   ├── fps.py            # FPSMeter y FrameLimiter
+│   │   ├── screen.py         # captura pasiva con mss
+│   │   └── stream.py         # generador iter_frames
+│   └── control/
 │       ├── __init__.py
-│       ├── fps.py            # FPSMeter y FrameLimiter
-│       ├── screen.py         # captura pasiva con mss
-│       └── stream.py         # generador iter_frames
+│       ├── errors.py         # InputError, EmergencyStopError, WindowNotFocusedError
+│       ├── keys.py           # SCANCODES, VK_CODES, resolve_*
+│       ├── backend.py        # InputBackend, WindowsInputBackend, FakeBackend
+│       ├── emergency.py      # EmergencyStop por polling global
+│       └── controller.py     # Controller seguro, MAX_MOUSE_STEP, build_controller
 ├── tests/
 │   ├── fixtures/
 │   │   └── gsi_sample.json   # payload realista de GSI de CS2
@@ -66,7 +73,11 @@ agente se niega a arrancar.
 │   ├── test_gsi_recorder.py
 │   ├── test_fps.py
 │   ├── test_capture_screen.py
-│   └── test_capture_stream.py
+│   ├── test_capture_stream.py
+│   ├── test_control_keys.py
+│   ├── test_control_backend.py
+│   ├── test_control_emergency.py
+│   └── test_control_controller.py
 └── scripts/
     └── .gitkeep
 ```
@@ -306,3 +317,66 @@ Guarda PNG numerados `frame_000001.png` ... en
   perezoso por thread).
 - `iter_frames(capture, target_fps, max_frames, max_seconds)`: generador
   simple que respeta `FrameLimiter`.
+
+## Control de teclado y mouse
+
+El controlador envía entrada **solo por `SendInput` de Windows**,
+usando **scancodes** (set 1) para teclado y `MOUSEEVENTF_MOVE` para mouse.
+No usa `pydirectinput`, `pynput`, `keyboard` ni `pyautogui`: **solo `ctypes`**
+y la stdlib. En Linux/Mac el módulo importa, pero al intentar enviar
+entrada real lanza `InputError` con mensaje claro y código `1` sin traceback.
+
+**Tres mecanismos de seguridad:**
+
+1. **Tecla de emergencia global** (`config.input.emergency_key`, default `f10`):
+   hilo daemon con `GetAsyncKeyState` (global, sin admin, sin foco) que
+   dispara un `threading.Event`, ejecuta callbacks y termina. La siguiente
+   acción lanza `EmergencyStopError`.
+2. **Chequeo de foco de ventana**: antes de cada acción verifica que la
+   ventana en primer plano contenga `config.game.window_title`
+   (`Counter-Strike 2`, case-insensitive) vía `GetForegroundWindow`/
+   `GetWindowTextW`. Si no, lanza `WindowNotFocusedError` sin enviar nada.
+   Desactivable con `--allow-any-window` (solo para probar en Bloc de notas).
+3. **Límite de movimiento de mouse**: `MAX_MOUSE_STEP = 200` px por llamada,
+   con redondeo a `int`.
+
+Al dispararse la emergencia, el `Controller` ejecuta `release_all` vía
+callback (suelta teclas/botones incluso si el hilo principal está en
+`pause`/`hold`), y las esperas son interrumpibles con
+`emergency.wait(timeout)` en lugar de `time.sleep`.
+
+### Validar en tu PC
+
+1. **Tecla de emergencia** (no envía entrada):
+   ```bash
+   python -m cs2bot.main input-emergency-test --seconds 10
+   ```
+   Presioná `f10` (o la configurada) y debe responder `¡Emergencia detectada!`.
+
+2. **Bloc de notas** (movimiento visible sin riesgo):
+   ```bash
+   python -m cs2bot.main input-test --allow-any-window --countdown 3
+   # o en seco:
+   python -m cs2bot.main input-test --dry-run --countdown 0
+   ```
+   Abrí el Bloc de notas y enfocarlo en la cuenta regresiva. Debe caminar
+   `w`, mover mouse, saltar, agacharse y clickear.
+
+3. **CS2 real** (solo local offline contra bots con `-insecure`):
+   ```bash
+   python -m cs2bot.main input-test --countdown 5
+   ```
+   Con la partida enfocada, hace la misma secuencia corta y reversible.
+
+Si el comando termina con `Error de entrada: solo está soportado en Windows`
+es porque estás en Linux/Mac: usá `--dry-run` (imprime eventos simulados y
+sale con `0`).
+
+**Avisos importantes:**
+- Si CS2 corre **como administrador**, la terminal también debe correr como
+  administrador (UIPI bloquea `SendInput` de procesos de menor privilegio).
+- Desactivá **“Mejorar precisión del puntero”** (Enhance pointer precision)
+  en Windows para que el movimiento relativo sea predecible; la calibración
+  absoluta queda para un paso posterior.
+- En Linux/Mac, `input-test` sin `--dry-run` termina con mensaje claro y
+  código `!=0` sin traceback.
