@@ -114,7 +114,7 @@ def collect_loop(
     gsi_first_seen = None
 
     # Para gsi warning tracking
-    gsi_start = clock()
+    gsi_start = start_time
 
     with open(meta_path, "w", encoding="utf-8") as meta_file:
         while True:
@@ -149,8 +149,7 @@ def collect_loop(
             gsi_info: dict[str, Any] | None = None
             if use_gsi:
                 state = gsi_server.latest() if gsi_server else None
-                now2 = clock()
-                if not _should_save_gsi(state, now2):
+                if not _should_save_gsi(state, now):
                     skipped_gsi += 1
                     # No guardar, pero igual esperar intervalo y continuar
                     # Evitar busy loop: dormir
@@ -204,9 +203,8 @@ def collect_loop(
             saved += 1
 
             # Progreso periódico cada ~1s
-            now3 = clock()
-            if now3 - last_progress >= 1.0:
-                last_progress = now3
+            if now - last_progress >= 1.0:
+                last_progress = now
                 # El caller puede imprimir, acá solo seguimos
 
             # Esperar intervalo (interrumpible por emergencia)
