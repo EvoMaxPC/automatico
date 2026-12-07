@@ -8,8 +8,10 @@ El agente percibe el juego únicamente mediante **Game State Integration (GSI,
 oficial)** y **captura de pantalla**, y actúa con **inputs simulados** de
 teclado y ratón. Hoy el proyecto incluye la configuración, los chequeos de
 seguridad, el receptor de GSI, el grabador de estados (`gsi.jsonl`), la
-captura pasiva de pantalla y el controlador de teclado/mouse seguro con
-tecla de emergencia; la lógica del agente todavía no está implementada.
+captura pasiva de pantalla, el controlador de teclado/mouse seguro con
+tecla de emergencia y el generador de configuración de partida contra bots
+(`cs2bot_pre.cfg`/`cs2bot_match.cfg`); la lógica del agente todavía no está
+implementada.
 
 ## Reglas de seguridad (estrictas)
 
@@ -42,7 +44,7 @@ agente se niega a arrancar.
 ├── src/cs2bot/
 │   ├── __init__.py
 │   ├── config.py             # carga y valida config.yaml con pydantic
-│   ├── safety.py             # chequeos de seguridad
+│   ├── safety.py             # chequeos de seguridad y guarda steamapps
 │   ├── logging_setup.py      # logging a consola y a logs/app.log
 │   ├── main.py               # CLI con typer
 │   ├── gsi/
@@ -56,13 +58,17 @@ agente se niega a arrancar.
 │   │   ├── fps.py            # FPSMeter y FrameLimiter
 │   │   ├── screen.py         # captura pasiva con mss
 │   │   └── stream.py         # generador iter_frames
-│   └── control/
+│   ├── control/
+│   │   ├── __init__.py
+│   │   ├── errors.py         # InputError, EmergencyStopError, WindowNotFocusedError
+│   │   ├── keys.py           # SCANCODES, VK_CODES, resolve_*
+│   │   ├── backend.py        # InputBackend, WindowsInputBackend, FakeBackend
+│   │   ├── emergency.py      # EmergencyStop por polling global
+│   │   └── controller.py     # Controller seguro, MAX_MOUSE_STEP, build_controller
+│   └── match/
 │       ├── __init__.py
-│       ├── errors.py         # InputError, EmergencyStopError, WindowNotFocusedError
-│       ├── keys.py           # SCANCODES, VK_CODES, resolve_*
-│       ├── backend.py        # InputBackend, WindowsInputBackend, FakeBackend
-│       ├── emergency.py      # EmergencyStop por polling global
-│       └── controller.py     # Controller seguro, MAX_MOUSE_STEP, build_controller
+│       ├── settings.py       # MatchSettings y PRESETS (dm/comp/duel)
+│       └── cfg.py            # render_pre/match_cfg, write_match_cfgs, launch_options
 ├── tests/
 │   ├── fixtures/
 │   │   └── gsi_sample.json   # payload realista de GSI de CS2
@@ -77,7 +83,9 @@ agente se niega a arrancar.
 │   ├── test_control_keys.py
 │   ├── test_control_backend.py
 │   ├── test_control_emergency.py
-│   └── test_control_controller.py
+│   ├── test_control_controller.py
+│   ├── test_match_settings.py
+│   └── test_match_cfg.py
 └── scripts/
     └── .gitkeep
 ```
@@ -380,3 +388,64 @@ sale con `0`).
   absoluta queda para un paso posterior.
 - En Linux/Mac, `input-test` sin `--dry-run` termina con mensaje claro y
   código `!=0` sin traceback.
+
+## Partida contra bots
+
+Genera dos `.cfg` locales para una partida contra bots sin tocar la carpeta
+del juego. El proyecto **nunca escribe dentro de `steamapps`** ni lanza el
+juego: vos copiás los archivos a mano y ejecutás los comandos en la consola.
+
+### Presets
+
+- **dm** (Deathmatch, `bots=8`, `freezetime=2`, `roundtime=10`, con respawn):
+  `game_type 1` / `game_mode 2`, `mp_respawn_immunitytime 0`.
+- **comp** (competitivo 5v5, `bots=9`, `freezetime=15`, `roundtime=2`):
+  `game_type 0` / `game_mode 1`, `mp_roundtime_defuse` incluido.
+- **duel** (1v1 competitivo, `bots=1`, `freezetime=5`, `roundtime=2`):
+  `game_type 0` / `game_mode 1`, duel.
+
+Todos los presets usan `sv_lan 1`, `bot_difficulty 1` (0-3), `mp_maxrounds 30`,
+`mp_autoteambalance 0`/`mp_limitteams 0`, y sin `warmup` por defecto
+(`mp_warmuptime 0`). Con `--cheats` se añade `sv_cheats 1`, `mp_buy_anywhere 1`
+y `mp_startmoney 16000` (solo para pruebas, documentado en el cfg).
+
+```bash
+python -m cs2bot.main match-cfg --preset dm
+python -m cs2bot.main match-cfg --preset comp --map de_mirage --bots 5 --difficulty 2
+python -m cs2bot.main match-cfg --preset duel --cheats --warmup --out-dir /tmp/match
+python -m cs2bot.main launch-options
+```
+
+### Flujo de 5 pasos
+
+1. **Copiá ambos cfg a mano** a:
+   `<Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/`
+   (en CS2 sigue llamándose `csgo`).
+2. **Launch options** (siempre incluye `-insecure`):
+   ```bash
+   python -m cs2bot.main launch-options
+   # ejemplo: -insecure -novid -windowed -noborder -w 1280 -h 720
+   ```
+   Pegá esa línea en Steam → Propiedades de CS2 → Opciones de lanzamiento.
+3. En la **consola del menú principal** (`~`), ejecutá:
+   ```
+   exec cs2bot_pre
+   map de_dust2
+   ```
+4. Al **cargar el mapa**, en la consola ejecutá:
+   ```
+   exec cs2bot_match
+   ```
+5. Opcional, en otra terminal para grabar GSI:
+   ```bash
+   python -m cs2bot.main gsi-listen --record
+   ```
+
+**¿Por qué dos archivos?** `game_type` y `game_mode` (y `sv_lan`/`sv_cheats`)
+se fijan **antes** de cargar el mapa, por eso van en `cs2bot_pre.cfg`
+(`exec` antes de `map`). Los `mp_*` y `bot_*` se aplican **dentro** del mapa,
+por eso van en `cs2bot_match.cfg` (`exec` después de cargar).
+
+> **Advertencia:** los `cvars` de CS2 cambian entre actualizaciones. Si ves
+> `Unknown command` al hacer `exec`, es inofensivo pero reportalo para actualizar
+> los templates. `cs2bot` nunca genera `connect`, `matchmaking` ni `sv_lan 0`.
