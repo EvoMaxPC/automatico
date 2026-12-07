@@ -1,0 +1,95 @@
+{
+  "provider": {
+    "name": "Counter-Strike: Global Offensive",
+    "appid": 730,
+    "version": 13964,
+    "steamid": "76561198000000001",
+    "timestamp": 1765000000
+  },
+  "map": {
+    "mode": "casual",
+    "name": "de_dust2",
+    "phase": "live",
+    "round": 3,
+    "team_ct": {
+      "score": 2,
+      "name": "CT",
+      "consecutive_round_losses": 0,
+      "timeouts_remaining": 1,
+      "matches_won_this_series": 0
+    },
+    "team_t": {
+      "score": 1,
+      "name": "TERRORIST",
+      "consecutive_round_losses": 1,
+      "timeouts_remaining": 1,
+      "matches_won_this_series": 0
+    },
+    "num_matches_to_win_series": 0,
+    "current_spectators": 0,
+    "souvenirs_total": 0
+  },
+  "round": {
+    "phase": "live",
+    "win_team": "CT",
+    "bomb": "planted"
+  },
+  "player": {
+    "steamid": "76561198000000001",
+    "name": "cs2bot",
+    "observer_slot": 2,
+    "team": "CT",
+    "activity": "playing",
+    "position": "1234.56, -789.01, 64.00",
+    "forward": "-0.89, 0.45, -0.01",
+    "state": {
+      "health": 100,
+      "armor": 50,
+      "helmet": true,
+      "flashed": 0,
+      "smoked": 0,
+      "burning": 0,
+      "money": 2250,
+      "round_kills": 2,
+      "round_killhs": 1,
+      "round_totaldmg": 178,
+      "equip_value": 4700
+    },
+    "match_stats": {
+      "kills": 2,
+      "assists": 0,
+      "deaths": 0,
+      "mvps": 1,
+      "score": 4
+    },
+    "weapons": {
+      "weapon_0": {
+        "name": "weapon_knife",
+        "paintkit": "default",
+        "type": "Knife",
+        "state": "holstered"
+      },
+      "weapon_1": {
+        "name": "weapon_glock",
+        "paintkit": "default",
+        "type": "Pistol",
+        "ammo_clip": 20,
+        "ammo_clip_max": 20,
+        "ammo_reserve": 120,
+        "state": "holstered"
+      },
+      "weapon_2": {
+        "name": "weapon_ak47",
+        "paintkit": "default",
+        "type": "Rifle",
+        "ammo_clip": 30,
+        "ammo_clip_max": 30,
+        "ammo_reserve": 90,
+        "state": "active"
+      }
+    }
+  },
+  "auth": {
+    "token": "cs2bot-local-token"
+  }
+}
