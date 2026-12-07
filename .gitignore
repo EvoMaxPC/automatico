@@ -1,0 +1,24 @@
+# Entornos virtuales
+.venv/
+venv/
+env/
+
+# Bytecode de Python
+__pycache__/
+*.py[cod]
+
+# Artefactos de build / instalación
+build/
+dist/
+*.egg-info/
+
+# Cachés de herramientas
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Salidas del experimento (no se versionan)
+data/
+runs/
+logs/
+*.pt
