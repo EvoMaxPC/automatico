@@ -11,12 +11,34 @@ Reglas que este módulo ayuda a hacer cumplir:
 from __future__ import annotations
 
 import logging
+from pathlib import Path
 
 import psutil
 
 from cs2bot.config import AppConfig, load_config
 
 logger = logging.getLogger(__name__)
+
+
+def assert_not_steamapps(path: Path | str) -> None:
+    """Lanza ValueError si la ruta parece estar dentro de Steam.
+
+    Es case-insensitive y mira la ruta resuelta, para evitar que el proyecto
+    escriba accidentalmente dentro de la instalación del juego.
+    """
+    p = Path(path).expanduser()
+    # No forzar que exista; resolve() sin strict
+    try:
+        resolved = str(p.resolve()).lower()
+    except Exception:
+        resolved = str(p).lower()
+    if "steamapps" in resolved:
+        raise ValueError(
+            f"Ruta rechazada por seguridad: {path} contiene 'steamapps' y "
+            "parece estar dentro de Steam o del juego. cs2bot nunca escribe en "
+            "la carpeta del juego; generá el archivo en el proyecto y copialo "
+            "manualmente."
+        )
 
 
 class SafetyError(Exception):

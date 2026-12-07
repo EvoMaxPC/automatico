@@ -10,6 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from cs2bot.config import PROJECT_ROOT, AppConfig
+from cs2bot.safety import assert_not_steamapps
 
 GSI_CFG_FILENAME = "gamestate_integration_cs2bot.cfg"
 
@@ -60,13 +61,7 @@ def write_gsi_cfg(config: AppConfig, output_dir: Path | None = None) -> Path:
         if output_dir is not None
         else PROJECT_ROOT / config.experiment.output_dir
     )
-    if "steamapps" in str(target.expanduser().resolve()).lower():
-        raise ValueError(
-            f"Ruta rechazada por seguridad: {target} contiene 'steamapps' y "
-            "parece estar dentro de Steam o del juego. cs2bot nunca escribe en "
-            "la carpeta del juego; generá el .cfg en el proyecto y copialo "
-            "manualmente."
-        )
+    assert_not_steamapps(target)
 
     target.mkdir(parents=True, exist_ok=True)
     cfg_path = target / GSI_CFG_FILENAME
