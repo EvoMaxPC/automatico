@@ -46,7 +46,7 @@ agente se niega a arrancar.
 │   ├── config.py             # carga y valida config.yaml con pydantic
 │   ├── safety.py             # chequeos de seguridad y guarda steamapps
 │   ├── logging_setup.py      # logging a consola y a logs/app.log
-│   ├── main.py               # CLI con typer
+│   ├── main.py               # CLI con typer (collect/label/dataset)
 │   ├── gsi/
 │   │   ├── __init__.py
 │   │   ├── models.py         # modelos pydantic tolerantes del payload GSI
@@ -65,10 +65,26 @@ agente se niega a arrancar.
 │   │   ├── backend.py        # InputBackend, WindowsInputBackend, FakeBackend
 │   │   ├── emergency.py      # EmergencyStop por polling global
 │   │   └── controller.py     # Controller seguro, MAX_MOUSE_STEP, build_controller
-│   └── match/
+│   ├── match/
+│   │   ├── __init__.py
+│   │   ├── settings.py       # MatchSettings y PRESETS (dm/comp/duel)
+│   │   └── cfg.py            # render_pre/match_cfg, write_match_cfgs, launch_options
+│   ├── vision/
+│   │   ├── __init__.py
+│   │   └── classes.py        # CLASS_NAMES=("ct","t") cls0 CT cls1 T
+│   ├── labeling/
+│   │   ├── __init__.py
+│   │   ├── yolo_format.py    # Box cls/cx/cy/w/h, box_from/to_pixels, parse/serialize/validate
+│   │   ├── session.py        # LabelSession min_size 8, add_box/undo/clear/set_class
+│   │   ├── store.py          # list_images/label_path/is_reviewed/load/save atómica/progress
+│   │   └── gui.py            # run_label_gui OpenCV (ct azul, t naranja)
+│   ├── collect/
+│   │   ├── __init__.py       # frame_difference gris 64x36 0..1
+│   │   └── collector.py      # _extract_gsi_info/_should_save_gsi/collect_loop
+│   └── dataset/
 │       ├── __init__.py
-│       ├── settings.py       # MatchSettings y PRESETS (dm/comp/duel)
-│       └── cfg.py            # render_pre/match_cfg, write_match_cfgs, launch_options
+│       ├── stats.py          # scan_dataset, dataset_stats recursivo + warnings
+│       └── prepare.py        # prepare_dataset bloques seed val no vacío + dataset.yaml
 ├── tests/
 │   ├── fixtures/
 │   │   └── gsi_sample.json   # payload realista de GSI de CS2
@@ -85,7 +101,13 @@ agente se niega a arrancar.
 │   ├── test_control_emergency.py
 │   ├── test_control_controller.py
 │   ├── test_match_settings.py
-│   └── test_match_cfg.py
+│   ├── test_match_cfg.py
+│   ├── test_vision_classes.py
+│   ├── test_yolo_format.py
+│   ├── test_labeling_session_store.py
+│   ├── test_collect.py
+│   ├── test_dataset.py
+│   └── test_cli_help.py
 └── scripts/
     └── .gitkeep
 ```
@@ -449,3 +471,113 @@ por eso van en `cs2bot_match.cfg` (`exec` después de cargar).
 > **Advertencia:** los `cvars` de CS2 cambian entre actualizaciones. Si ves
 > `Unknown command` al hacer `exec`, es inofensivo pero reportalo para actualizar
 > los templates. `cs2bot` nunca genera `connect`, `matchmaking` ni `sv_lan 0`.
+
+## Dataset de enemigos (detector YOLO)
+
+El objetivo de este paso es juntar frames del juego, etiquetar a los enemigos
+y preparar un dataset YOLO para entrenar un detector en el Paso 6B (este paso
+**no** entrena: solo captura, etiquetado y preparación, sin `ultralytics` ni
+`torch`).
+
+> **Dependencia:** `opencv-python>=4.8` (no `headless`) porque el etiquetador
+> usa `cv2.imshow`/`namedWindow`/`waitKey`. El paquete `opencv-python` incluye
+> `headless` como subconjunto.
+
+### Flujo en 5 pasos
+
+1. **Partida offline** (ver sección anterior): generá los cfg de `match-cfg`
+   con preset `dm` (Deathmatch es ideal para recolectar muchas apariciones):
+   ```bash
+   python -m cs2bot.main match-cfg --preset dm --map de_dust2 --bots 8
+   # copiá ambos .cfg a game/csgo/cfg/, launch -insecure -novid -console -windowed -noborder -w 1280 -h 720
+   # en consola: exec cs2bot_pre; map de_dust2; exec cs2bot_match
+   ```
+
+2. **Recolectá frames** con deduplicación y filtro GSI opcional:
+   ```bash
+   python -m cs2bot.main collect-frames --seconds 300 --interval 0.5 --min-diff 0.02
+   # o con GSI (solo guarda si estás vivo y en partida):
+   python -m cs2bot.main collect-frames --seconds 300 --gsi
+   # limitar cantidad:
+   python -m cs2bot.main collect-frames --seconds 600 --max-frames 500 --out-dir data/frames/mi_sesion
+   ```
+   Guarda `frame_000001.jpg`... con calidad JPG 95 en `data/frames/<YYYYmmdd_HHMMSS>/`
+   + `meta.jsonl` con `{"file","t","gsi":{"map","team","health","round_phase"}}`.
+   La deduplicación compara cada frame con el último guardado en gris 64×36 y
+   normaliza la diferencia media 0..1; si `< --min-diff` no guarda.
+   Con `--gsi` filtra: solo guarda si el último estado GSI es reciente (<2s),
+   con vida >0 y con `map.name` presente (no menú). Si en 10s no llega ningún
+   payload con `--gsi` avisa: “¿copiaste el cfg? ¿CS2 en partida?”.
+   Se puede parar en cualquier momento con **F10** (EmergencyStop, best-effort
+   en Linux: no rompe si no está disponible) o Ctrl+C. Muestra progreso cada
+   1s y resumen al final. Si falla la captura termina con `Error de captura`
+   y código 1 sin traceback y nunca envía input.
+
+3. **Etiquetá** con la GUI OpenCV:
+   ```bash
+   python -m cs2bot.main label --dir data/frames/20240101_120000
+   # solo las sin revisar (default) o todas:
+   python -m cs2bot.main label --dir data/frames/20240101_120000 --all
+   # cajas muy chicas se ignoran:
+   python -m cs2bot.main label --dir data/frames/20240101_120000 --min-size 8
+   ```
+   Ventana con cajas en **azul (CT, cls 0)** y **naranja (T, cls 1)**, overlay
+   con archivo/progreso/clase/ayuda. Mouse: arrastrá para dibujar. Teclas:
+   `1` CT, `2` T, `u` deshacer, `c` limpiar, `espacio`/`Enter`/`→` guardar y
+   siguiente, `←` anterior, `q`/`Esc` guardar y salir. Modo `--only-unreviewed`
+   arranca en la primera sin `.txt` para retomar. Cada imagen guarda
+   `frame_*.txt` al lado (YOLO `cls cx cy w h` normalizado 6 decimales);
+   si no hay jugadores guardá con `espacio` sin dibujar → `.txt` vacío
+   (revisada vacía, no “sin revisar”). Formato **YOLO compatible con
+   LabelImg/CVAT/Roboflow** (ultralytics lo consume en Paso 6B).
+
+4. **Estadísticas**:
+   ```bash
+   python -m cs2bot.main dataset-stats --src data/frames
+   ```
+   Recursivo, solo cuenta **revisadas** (con `.txt`). Muestra totales,
+   revisadas/sin revisar, vacías, cajas por clase y %vacías. Valida cada
+   `.txt`: si hay error sale con código 1 y línea `archivo:línea:problema`
+   sin generar nada. Avisos: `<100` revisadas, `<50` cajas por clase,
+   `>70%` vacías.
+
+5. **Preparación YOLO**:
+   ```bash
+   python -m cs2bot.main dataset-prepare --src data/frames --out data/dataset --val-fraction 0.2 --block-size 20 --seed 0
+   # vista previa:
+   python -m cs2bot.main dataset-prepare --src data/frames --out data/dataset --dry-run
+   # forzar sobrescritura:
+   python -m cs2bot.main dataset-prepare --src data/frames --out data/dataset --force
+   ```
+   Agrupa frames consecutivos de **cada sesión** en bloques de `--block-size`
+   (evita leakage temporal), baraja bloques con `seed` determinista y asigna
+   `val_fraction` a validación (garantiza val no vacío si hay ≥2 bloques).
+   Copia (no symlink) a `out/images/train|val` y `out/labels/train|val` +
+   `dataset.yaml` (`path/train/val/names/nc` con PyYAML). Rechaza si hay
+   errores de validación (`archivo:línea:problema` + código 1) o si `out`
+   existe no vacío sin `--force`; nunca escribe en `steamapps`
+   (`assert_not_steamapps`). `--dry-run` solo reporta sin escribir.
+
+### Guía de etiquetado
+
+- **Qué etiquetar:** todo enemigo **visible** con cuerpo detectable. La caja
+  debe encuadrar el **cuerpo visible de cabeza a pies**; si está parcialmente
+  oculto pero >30% visible, etiquetá con la caja ajustada a lo visible.
+- **Qué ignorar:** cajas <8px de lado (el etiquetador las descarta), o
+  siluetas <30% visibles.
+- **Clases:** `0` = **CT** (azul), `1` = **T** (naranja). Etiquetá **todas**
+  las instancias visibles, **incluidos aliados** si aparecen (el modelo debe
+  aprender a distinguirlos; el filtro por equipo queda para después).
+- **Negativas:** si no hay jugadores en la imagen, guardá **vacía** con
+  `espacio` → se crea `.txt` vacío (revisada sin cajas). Sin `.txt` = sin
+  revisar; con `.txt` vacío = revisada negativa.
+- **Variedad:** cambiá de **mapas, distancias, ángulos, iluminación y skins**
+  para que el detector generalice. Evitá 500 frames casi idénticos del mismo
+  pasillo.
+- **Cantidad:** **300** imágenes revisadas es el mínimo para ver algo;
+  **1000+** con variedad es decente. Revisá `dataset-stats` y apuntá a
+  >50 cajas por clase y <70% vacías.
+
+> **Aviso:** `data/` y `runs/` están en `.gitignore`. **No subas** frames ni
+> datasets a GitHub. Si `dataset-prepare` falla por validación, corregí el
+> `.txt` indicado (`archivo:línea:problema`) antes de reintentar.
