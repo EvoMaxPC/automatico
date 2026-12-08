@@ -449,10 +449,10 @@ python -m cs2bot.main launch-options
 1. **Copiá ambos cfg a mano** a:
    `<Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/`
    (en CS2 sigue llamándose `csgo`).
-2. **Launch options** (siempre incluye `-insecure`):
+2. **Launch options** (siempre incluye `-insecure`): el juego debe ocupar todo el monitor porque la captura toma el monitor completo.
    ```bash
    python -m cs2bot.main launch-options
-   # ejemplo: -insecure -novid -console -windowed -noborder -w 1280 -h 720
+   # ejemplo: -insecure -novid -console -windowed -noborder
    ```
    Pegá esa línea en Steam → Propiedades de CS2 → Opciones de lanzamiento.
 3. En la **consola del menú principal** (`~`), ejecutá:
@@ -492,10 +492,10 @@ y preparar un dataset YOLO para entrenar un detector en el Paso 6B (este paso
 ### Flujo en 5 pasos
 
 1. **Partida offline** (ver sección anterior): generá los cfg de `match-cfg`
-   con preset `dm` (Deathmatch es ideal para recolectar muchas apariciones):
+   con preset `dm` (Deathmatch es ideal para recolectar muchas apariciones): el juego debe ocupar todo el monitor porque la captura toma el monitor completo.
    ```bash
    python -m cs2bot.main match-cfg --preset dm --map de_dust2 --bots 8
-   # copiá ambos .cfg a game/csgo/cfg/, launch -insecure -novid -console -windowed -noborder -w 1280 -h 720
+   # copiá ambos .cfg a game/csgo/cfg/, launch -insecure -novid -console -windowed -noborder
    # en consola: exec cs2bot_pre; map de_dust2; exec cs2bot_match
    ```
 

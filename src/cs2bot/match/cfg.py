@@ -59,10 +59,8 @@ def render_match_cfg(settings: MatchSettings) -> str:
     lines.append("// Calentamiento")
     if settings.warmup:
         lines.append("mp_warmuptime 30")
-        lines.append("mp_do_warmup_period 1")
     else:
         lines.append("mp_warmuptime 0")
-        lines.append("mp_do_warmup_period 0")
     lines.append("")
     # Rondas
     lines.append("mp_maxrounds 30")
@@ -112,9 +110,12 @@ def write_match_cfgs(
 
 
 def render_launch_options(config: AppConfig, windowed: bool = True) -> str:
-    """Devuelve las launch options recomendadas."""
+    """Devuelve las launch options recomendadas.
+
+    El juego debe ocupar todo el monitor porque la captura toma el monitor
+    completo; por eso no se sugiere -w/-h.
+    """
     parts = ["-insecure", "-novid", "-console"]
     if windowed:
         parts.extend(["-windowed", "-noborder"])
-    parts.extend(["-w", str(config.capture.width), "-h", str(config.capture.height)])
     return " ".join(parts)
