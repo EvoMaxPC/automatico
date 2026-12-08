@@ -1,0 +1,483 @@
+"""Lazo principal del agente (Bloque C)."""
+
+from __future__ import annotations
+
+import json
+import logging
+import random
+import time
+from pathlib import Path
+from typing import Callable
+
+import cv2  # type: ignore
+import numpy as np
+
+from cs2bot.config import AppConfig, PROJECT_ROOT
+from cs2bot.agent.calibration import resolve_counts_per_px
+from cs2bot.agent.capture_thread import CaptureThread
+from cs2bot.agent.filters import apply_filters
+from cs2bot.agent.tracker import Tracker
+from cs2bot.agent.state import GSIStateManager
+from cs2bot.agent.policy import Policy, Action
+from cs2bot.agent.motion import frame_diff_metric
+from cs2bot.agent.aim import BurstController
+from cs2bot.vision.detector import Detection
+
+logger = logging.getLogger(__name__)
+
+
+def is_cs2_foreground(window_title: str, focus_check: Callable[[], bool] | None = None) -> bool:
+    """Verifica si CS2 está al frente."""
+    if focus_check is not None:
+        try:
+            return focus_check()
+        except Exception:
+            return False
+    # fallback a controller logic (ctypes)
+    if focus_check is None:
+        try:
+            from cs2bot.control.controller import _default_focus_check
+
+            checker = _default_focus_check(window_title)
+            return checker()
+        except Exception:
+            return True  # en Linux no podemos verificar, asumimos sí
+
+
+def run_agent_loop(
+    cfg: AppConfig,
+    capture,  # ScreenCapture or fake
+    detector,  # Detector
+    controller,  # Controller or fake
+    gsi_server,  # GSIServer or fake with latest()
+    output_dir: Path,
+    weights_path: Path | None = None,
+    seconds: float = 120.0,
+    dry_run: bool = False,
+    no_fire: bool = False,
+    conf_override: float | None = None,
+    save_dir: Path | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    rng: random.Random | None = None,
+    focus_check: Callable[[], bool] | None = None,
+    emergency=None,
+) -> dict:
+    """Lazo principal. Retorna resumen. Testeable con fakes."""
+    rng = rng or random.Random(0)
+    output_dir.mkdir(parents=True, exist_ok=True)
+    log_path = output_dir / "log.jsonl"
+    log_file = open(log_path, "w", encoding="utf-8")
+
+    # resolver calibración
+    cpx, cpy = resolve_counts_per_px(cfg.agent)
+    if (cpx is None or cpy is None) and not dry_run:
+        # intentar de nuevo con calibración file
+        raise RuntimeError(
+            "Falta calibración: counts_per_px_x/y es null y no hay runs/calibration.json. "
+            "Ejecutá: python -m cs2bot.main agent-calibrate"
+        )
+    # si hay override, crear cfg efectiva
+    effective_cfg = cfg.agent
+    if conf_override is not None:
+        effective_cfg = effective_cfg.model_copy(update={"conf_acquire": conf_override, "conf_keep": min(conf_override, effective_cfg.conf_keep)})
+
+    # si hay calibración, inyectar en cfg efectiva
+    if cpx is not None and cpy is not None:
+        effective_cfg = effective_cfg.model_copy(update={"counts_per_px_x": cpx, "counts_per_px_y": cpy})
+
+    # Tracker y policy
+    tracker = Tracker(
+        conf_acquire=effective_cfg.conf_acquire,
+        conf_keep=effective_cfg.conf_keep,
+        confirm_frames=effective_cfg.confirm_frames,
+        lost_frames=effective_cfg.lost_frames,
+        iou_thresh=0.3,
+        clock=clock,
+    )
+    gsi_mgr = GSIStateManager(stale_after_s=15.0, clock=clock)
+    policy = Policy(effective_cfg, cfg.keys, rng=rng, clock=clock)
+    burst = BurstController(
+        burst_max=effective_cfg.burst_max,
+        shot_interval_ms=effective_cfg.shot_interval_ms,
+        burst_pause_ms=effective_cfg.burst_pause_ms,
+        clock=clock,
+    )
+
+    # métricas
+    start_t = clock()
+    last_frame_id = -1
+    frame_count = 0
+    state_time: dict[str, float] = {}
+    state_last_enter = start_t
+    last_state = policy.state.value
+    shots = 0
+    bursts = 0
+    stuck_events = 0
+    paused_count = 0
+    paused_time = 0.0
+    paused_start: float | None = None
+    dead_time = 0.0
+    dead_start: float | None = None
+    e2e_times: list[float] = []
+    prev_frame = None
+    diff_history: list[float] = []
+    # save-dir manejo
+    saved_engage = 0
+    saved_patrol = 0
+    last_save_t = 0.0
+
+    # capture thread
+    cap_thread = CaptureThread(capture, clock=clock)
+    cap_thread.start()
+
+    # para tracking de teclas presionadas (para release_all en excepción)
+    pressed_keys: set[str] = set()
+
+    def apply_action(action):
+        nonlocal pressed_keys, shots, bursts
+        if dry_run:
+            return
+        # si no hay calibración y no dry_run, no mandar mouse (ya validado arriba, pero por si acaso)
+        # manejar teclas de movimiento: forward etc
+        # mapeo Action -> KeysConfig
+        key_map = {
+            "forward": cfg.keys.forward,
+            "back": cfg.keys.back,
+            "left": cfg.keys.left,
+            "right": cfg.keys.right,
+            "jump": cfg.keys.jump,
+            "crouch": cfg.keys.crouch,
+        }
+        # determinar qué teclas deberían estar presionadas
+        desired = set()
+        if action.forward:
+            desired.add("forward")
+        if action.backward:
+            desired.add("back")
+        if action.left:
+            desired.add("left")
+        if action.right:
+            desired.add("right")
+        if action.crouch:
+            desired.add("crouch")
+        # manejar press/release
+        for k in list(desired):
+            if k not in pressed_keys:
+                try:
+                    controller.key_down(key_map[k])
+                    pressed_keys.add(k)
+                except Exception:
+                    pass
+        for k in list(pressed_keys):
+            if k not in desired:
+                try:
+                    controller.key_up(key_map[k])
+                    pressed_keys.discard(k)
+                except Exception:
+                    pass
+        # reload
+        if action.reload:
+            try:
+                controller.tap(cfg.keys.reload, 0.05)
+            except Exception:
+                pass
+        # jump
+        if action.jump:
+            try:
+                controller.tap(cfg.keys.jump, 0.05)
+            except Exception:
+                pass
+        # mouse
+        if action.mouse_dx != 0 or action.mouse_dy != 0:
+            # clamp ya hecho en policy, pero controller también hace clamp
+            try:
+                controller.mouse_move(action.mouse_dx, action.mouse_dy)
+            except Exception:
+                pass
+        # fire
+        if action.fire and not no_fire:
+            if burst.can_fire(clock()):
+                try:
+                    controller.click("left", 0.05)
+                    burst.notify_shot(clock())
+                    shots += 1
+                    # contar ráfagas? cada vez que se llena burst_max se considera ráfaga
+                    if burst.shots_in_burst == 0 and burst.burst_pause_until is not None:
+                        bursts += 1
+                except Exception:
+                    pass
+
+    def release_all():
+        for k in list(pressed_keys):
+            try:
+                controller.key_up(cfg.keys.__dict__.get(k, k))
+            except Exception:
+                pass
+        pressed_keys.clear()
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+
+    # loop principal
+    try:
+        while True:
+            now = clock()
+            if seconds > 0 and (now - start_t) >= seconds:
+                break
+            if emergency and getattr(emergency, "triggered", False):
+                logger.info("Emergencia F10")
+                break
+
+            # foco check
+            is_foreground = True
+            if focus_check is not None or cfg.game.window_title:
+                try:
+                    is_foreground = is_cs2_foreground(cfg.game.window_title, focus_check)
+                except Exception:
+                    is_foreground = True
+            if not is_foreground:
+                if paused_start is None:
+                    paused_start = now
+                    paused_count += 1
+                    release_all()
+                    logger.info("Pausado: CS2 no al frente")
+                # no enviar entrada, soltar todo
+                time.sleep(0.05)
+                continue
+            else:
+                if paused_start is not None:
+                    paused_time += now - paused_start
+                    paused_start = None
+                    logger.info("Retomando: CS2 al frente")
+
+            latest = cap_thread.get_latest()
+            if latest is None:
+                time.sleep(0.005)
+                continue
+            frame, frame_t, fid = latest
+            if fid == last_frame_id:
+                time.sleep(0.005)
+                continue
+            last_frame_id = fid
+            t0 = clock()
+
+            # actualizar GSI
+            try:
+                gs = gsi_server.latest() if gsi_server else None
+                if gs:
+                    gsi_mgr.update(gs)
+            except Exception:
+                pass
+            agent_state = gsi_mgr.get()
+
+            # detector
+            t_inf_start = clock()
+            try:
+                dets_raw: list[Detection] = detector.predict(frame)
+            except Exception as e:
+                logger.error(f"Detector error: {e}")
+                dets_raw = []
+            t_inf_end = clock()
+
+            # filtrado
+            fw = cfg.capture.width
+            fh = cfg.capture.height
+            # usar conf_keep para filtrado? spec dice conf_acquire / conf_keep, pero filtros usan umbral
+            # Usamos conf_keep como umbral mínimo para filtrado previo (más permisivo)
+            dets_filt = apply_filters(
+                dets_raw,
+                fw,
+                fh,
+                effective_cfg.conf_keep,
+                effective_cfg.ignore_zones,
+                effective_cfg.nms_iou,
+                effective_cfg.contain_iomin,
+            )
+
+            # tracker
+            tracker.update(dets_filt)
+            confirmed = tracker.confirmed_tracks
+            unconfirmed = [t for t in tracker.tracks if not t.confirmed]
+            target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac)
+
+            # motion diff
+            if prev_frame is not None and effective_cfg.patrol.stuck_frames:
+                diff = frame_diff_metric(prev_frame, frame, fw, fh)
+                diff_history.append(diff)
+                # limitar historia
+                if len(diff_history) > 100:
+                    diff_history = diff_history[-100:]
+            else:
+                diff_history.append(999.0) if prev_frame is not None else None
+            prev_frame = frame.copy() if hasattr(frame, "copy") else frame
+
+            # policy
+            try:
+                action = policy.update(agent_state, confirmed, unconfirmed, target, frame_t, diff_history=diff_history)
+            except Exception as e:
+                logger.error(f"Policy error: {e}")
+                action = Action(state=policy.state.value)
+
+            # verificar si estado cambió para métricas de tiempo
+            if action.state != last_state:
+                # acumular tiempo en estado anterior
+                state_time[last_state] = state_time.get(last_state, 0.0) + (now - state_last_enter)
+                last_state = action.state
+                state_last_enter = now
+                if action.state == "STUCK_MANEUVER":
+                    stuck_events += 1
+            # dead time track
+            if not agent_state.alive:
+                if dead_start is None:
+                    dead_start = now
+            else:
+                if dead_start is not None:
+                    dead_time += now - dead_start
+                    dead_start = None
+
+            # ejecutar acción (incluye burst)
+            apply_action(action)
+
+            # latencia e2e
+            t1 = clock()
+            e2e_times.append((t1 - t0) * 1000.0)
+
+            # log
+            # error_px para log: si hay target
+            err_x = err_y = None
+            if target:
+                from cs2bot.agent.aim import aim_point
+
+                ax, ay = aim_point(target.det, effective_cfg.aim_height_frac)
+                err_x = ax - effective_cfg.crosshair_xy[0]
+                err_y = ay - effective_cfg.crosshair_xy[1]
+
+            log_entry = {
+                "t": round(now - start_t, 3),
+                "state": action.state,
+                "dets_raw": len(dets_raw),
+                "dets_filt": len(dets_filt),
+                "target_id": target.id if target else None,
+                "err_x": err_x,
+                "err_y": err_y,
+                "action": {
+                    "forward": action.forward,
+                    "mouse_dx": action.mouse_dx,
+                    "mouse_dy": action.mouse_dy,
+                    "fire": action.fire,
+                    "reload": action.reload,
+                },
+                "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
+                "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
+                "alive": agent_state.alive,
+                "ammo_clip": agent_state.ammo_clip,
+            }
+            try:
+                log_file.write(json.dumps(log_entry) + "\n")
+            except Exception:
+                pass
+
+            # save-dir: guardar hasta 40 ENGAGE y 10 PATROL
+            if save_dir is not None:
+                save_dir.mkdir(parents=True, exist_ok=True)
+                should_save = False
+                if action.state == "ENGAGE" and saved_engage < 40:
+                    # throttling 0.5s?
+                    if now - last_save_t >= 0.5:
+                        should_save = True
+                        saved_engage += 1
+                elif action.state == "PATROL" and saved_patrol < 10:
+                    if now - last_save_t >= 1.0:
+                        should_save = True
+                        saved_patrol += 1
+                if should_save:
+                    try:
+                        # anotar frame
+                        vis = frame.copy()
+                        for d in dets_filt:
+                            color = (0, 255, 0) if (target and d == target.det) else (255, 0, 0)
+                            cv2.rectangle(vis, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), color, 2)
+                            cv2.putText(vis, f"{d.name} {d.conf:.2f}", (int(d.x1), max(10, int(d.y1) - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+                        # crosshair
+                        cx, cy = effective_cfg.crosshair_xy
+                        cv2.drawMarker(vis, (cx, cy), (0, 0, 255), markerType=cv2.MARKER_CROSS, markerSize=10, thickness=1)
+                        sec = int(now - start_t)
+                        # nombre incluye estado y dets
+                        fname = f"t{sec:03d}s_{action.state}_{len(dets_filt)}det.jpg"
+                        out_path = save_dir / fname
+                        # manejar colisión
+                        if out_path.exists():
+                            out_path = save_dir / f"{out_path.stem}_{frame_count}.jpg"
+                        cv2.imwrite(str(out_path), vis)
+                        last_save_t = now
+                    except Exception:
+                        pass
+
+            frame_count += 1
+
+            # pequeña pausa para no saturar
+            # si emergency trigger, break
+            if emergency and getattr(emergency, "triggered", False):
+                break
+
+    finally:
+        # acumular último estado
+        try:
+            now = clock()
+            state_time[last_state] = state_time.get(last_state, 0.0) + (now - state_last_enter)
+            if dead_start is not None:
+                dead_time += now - dead_start
+            if paused_start is not None:
+                paused_time += now - paused_start
+        except Exception:
+            pass
+        # liberar
+        try:
+            release_all()
+        except Exception:
+            pass
+        try:
+            cap_thread.stop()
+        except Exception:
+            pass
+        try:
+            log_file.close()
+        except Exception:
+            pass
+
+    # resumen
+    total_frames = frame_count
+    fps_e2e = total_frames / (clock() - start_t) if (clock() - start_t) > 0 else 0
+    resumen_path = output_dir / "resumen.txt"
+    lines = [
+        f"Frames totales: {total_frames}",
+        f"FPS e2e: {fps_e2e:.1f}",
+        f"Segundos por estado:",
+    ]
+    for st, tm in state_time.items():
+        lines.append(f"  {st}: {tm:.1f}s")
+    lines.append(f"Disparos: {shots}")
+    lines.append(f"Ráfagas: {bursts}")
+    lines.append(f"Atascos: {stuck_events}")
+    lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
+    lines.append(f"Tiempo en DEAD: {dead_time:.1f}s")
+    lines.append(f"Frames guardados ENGAGE: {saved_engage}/40 PATROL: {saved_patrol}/10")
+    try:
+        resumen_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    except Exception:
+        pass
+    # imprimir
+    for l in lines:
+        print(l)
+
+    return {
+        "frames": total_frames,
+        "fps": fps_e2e,
+        "state_time": state_time,
+        "shots": shots,
+        "bursts": bursts,
+        "stuck": stuck_events,
+        "paused": paused_count,
+        "dead_time": dead_time,
+    }

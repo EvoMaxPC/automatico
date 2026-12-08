@@ -189,7 +189,7 @@ def agent_calibrate(
             pass
 
 
-@app.command()
+@app.command("run")
 def run(
     config_path: Path = typer.Option(
         DEFAULT_CONFIG_PATH,
@@ -197,18 +197,171 @@ def run(
         "-c",
         help=CONFIG_OPTION_HELP,
     ),
+    weights: Path = typer.Option(Path("models/v1.pt"), "--weights", help="Ruta a modelo YOLO."),
+    seconds: float = typer.Option(120.0, "--seconds", min=0.0, help="Segundos a correr (0 = hasta F10)."),
+    dry_run: bool = typer.Option(False, "--dry-run", help="No envía entrada, solo loguea."),
+    no_fire: bool = typer.Option(False, "--no-fire", help="No dispara."),
+    conf: float | None = typer.Option(None, "--conf", min=0.0, max=1.0, help="Override conf_acquire."),
+    device: str = typer.Option("auto", "--device", help="Dispositivo: auto, cpu, 0."),
+    save_dir: Path | None = typer.Option(None, "--save-dir", help="Guarda frames anotados (ENGAGE 40, PATROL 10)."),
 ) -> None:
-    """Inicia el agente (todavía no implementado)."""
+    """Ejecuta el agente por reglas (Paso 7)."""
     cfg = _load(config_path)
-
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
         typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
-    logger.info("Chequeos de seguridad OK.")
-    typer.echo("Aún no implementado")
+    # calibración check
+    from cs2bot.agent.calibration import resolve_counts_per_px
+    cpx, cpy = resolve_counts_per_px(cfg.agent)
+    if (cpx is None or cpy is None) and not dry_run:
+        typer.secho(
+            "Falta calibración: counts_per_px es null y no hay runs/calibration.json. Ejecutá: python -m cs2bot.main agent-calibrate",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+    # emergency
+    from cs2bot.control.emergency import EmergencyStop
+    from cs2bot.control.controller import build_controller
+    from cs2bot.capture.screen import ScreenCapture
+    from cs2bot.vision.detector import UltralyticsBackend, Detector
+    from cs2bot.gsi.server import GSIServer
+    try:
+        emergency = EmergencyStop(cfg.input.emergency_key)
+        emergency.start()
+    except Exception as exc:
+        typer.secho(f"Error emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # GSI
+    gsi_server = None
+    try:
+        gsi_server = GSIServer(cfg)
+        gsi_server.start()
+        typer.echo(f"GSI escuchando en http://{cfg.gsi.host}:{gsi_server.port}")
+    except Exception as exc:
+        typer.secho(f"Error GSI: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    # capture
+    try:
+        capture = ScreenCapture(cfg)
+    except Exception as exc:
+        typer.secho(f"Error captura: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    # detector
+    try:
+        from cs2bot.main import _resolve_device as _res_dev
+        resolved = _res_dev(device)
+    except Exception:
+        resolved = device
+    try:
+        backend = UltralyticsBackend(weights=str(weights), conf=conf or cfg.agent.conf_acquire, device=resolved)
+        detector = Detector(backend)
+    except Exception as exc:
+        typer.secho(f"Error detector: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    # controller
+    try:
+        controller = build_controller(cfg, dry_run=dry_run, require_focus=True)
+    except Exception as exc:
+        typer.secho(f"Error controller: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    # output dir
+    from datetime import datetime
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    out_dir = PROJECT_ROOT / cfg.experiment.output_dir / "agent" / stamp
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # run loop con try/finally que suelta todo
+    try:
+        from cs2bot.agent.runner import run_agent_loop
+        typer.echo(f"Agente corriendo {seconds}s (F10 para parar) {'dry-run' if dry_run else ''}...")
+        run_agent_loop(
+            cfg=cfg,
+            capture=capture,
+            detector=detector,
+            controller=controller,
+            gsi_server=gsi_server,
+            output_dir=out_dir,
+            weights_path=weights,
+            seconds=seconds,
+            dry_run=dry_run,
+            no_fire=no_fire,
+            conf_override=conf,
+            save_dir=save_dir,
+            emergency=emergency,
+        )
+        typer.echo(f"Agente terminado. Log en {out_dir}")
+    except KeyboardInterrupt:
+        typer.echo("Interrumpido Ctrl+C")
+    except Exception as exc:
+        typer.secho(f"Error en agente: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+        try:
+            controller._emergency.stop()
+        except Exception:
+            pass
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
 
 
 @app.command("gsi-cfg")
