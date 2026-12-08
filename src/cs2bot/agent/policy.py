@@ -72,6 +72,11 @@ class Policy:
         # ACQUIRE timeout/cooldown
         self.ignored_unconfirmed: dict[int, float] = {}
         self.acquire_timeouts: int = 0
+        # atasco por movimiento (nuevo: time-based)
+        self._stuck_low_since: float | None = None  # cuando motion quedó bajo umbral con forward y sin giro
+        self._patrol_straight_start: float | None = None  # inicio racha PATROL forward sin giro
+        self._last_action_forward: bool = False
+        self._last_action_mouse_dx: int = 0
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -103,8 +108,20 @@ class Policy:
         frame_t: float,
         diff_metric: float | None = None,
         diff_history: list[float] | None = None,
+        motion_score: float | None = None,
+        motion_time_s: float | None = None,
     ) -> Action:
         now = self.clock()
+        # resolver motion_score (prioridad: param explícito, luego último de diff_history, luego diff_metric)
+        if motion_score is None:
+            if diff_history is not None and len(diff_history) > 0:
+                try:
+                    motion_score = float(diff_history[-1])
+                except Exception:
+                    motion_score = None
+            elif diff_metric is not None:
+                motion_score = float(diff_metric)
+        # por compatibilidad, si diff_history viene, lo mantenemos para logs fuera
         # limpiar cooldowns expirados
         try:
             self.ignored_unconfirmed = {tid: exp for tid, exp in self.ignored_unconfirmed.items() if exp > now}
@@ -117,6 +134,9 @@ class Policy:
         if self.last_move_t is not None:
             if frame_t < self.last_move_t + (self.cfg.latency_comp_ms / 1000.0):
                 latency_block = True
+        # determinar si hubo giro de cámara significativo en último paso
+        # usamos _last_action_mouse_dx guardado del frame anterior
+        had_recent_turn = abs(getattr(self, "_last_action_mouse_dx", 0)) > 5
 
         # DEAD
         if not agent_state.alive:
@@ -154,7 +174,10 @@ class Policy:
                 mouse_dx = self.search_dir * 100  # giro suave
                 # clamp
                 mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, mouse_dx))
-                return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None)
+                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None)
+                self._last_action_forward = act_s.forward
+                self._last_action_mouse_dx = act_s.mouse_dx
+                return act_s
 
         # ENGAGE
         if target is not None:
@@ -175,14 +198,17 @@ class Policy:
                     self.last_move_t = frame_t
             # fuego
             can_fire = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
-            # strafe leve alternando cada ~0.5s
+            # strafe en ENGAGE: si strafe_while_firing=False y está en tolerancia de disparo, no hacer strafe (counter-strafe para precisión)
             strafe_dir = 0
-            if now - self.last_engage_strafe_t > 0.4:
+            allow_strafe = True
+            if not getattr(self.cfg, "strafe_while_firing", False) and can_fire:
+                allow_strafe = False
+            if allow_strafe and now - self.last_engage_strafe_t > 0.4:
                 self.engage_strafe_toggle *= -1
                 self.last_engage_strafe_t = now
                 strafe_dir = self.engage_strafe_toggle
             # mantener forward? En ENGAGE no, strafe leve
-            return Action(
+            act_engage = Action(
                 left=(strafe_dir == -1),
                 right=(strafe_dir == 1),
                 mouse_dx=dx,
@@ -191,6 +217,10 @@ class Policy:
                 state=self.state.value,
                 target_id=target.id,
             )
+            # guardar para diagnóstico de atasco (forward/mouse)
+            self._last_action_forward = act_engage.forward
+            self._last_action_mouse_dx = act_engage.mouse_dx
+            return act_engage
 
         # ACQUIRE con timeout y cooldown (evita quedarse 27s en pista fija)
         if filtered_unconfirmed:
@@ -209,11 +239,17 @@ class Policy:
                     # caer a lógica PATROL, no retornar ACQUIRE
                 else:
                     self.last_target = filtered_unconfirmed[0]
-                    return Action(state=self.state.value, target_id=self.last_target.id)
+                    act_a = Action(state=self.state.value, target_id=self.last_target.id)
+                    self._last_action_forward = act_a.forward
+                    self._last_action_mouse_dx = act_a.mouse_dx
+                    return act_a
             else:
                 self._transition(StateName.ACQUIRE)
                 self.last_target = filtered_unconfirmed[0]
-                return Action(state=self.state.value, target_id=self.last_target.id)
+                act_b = Action(state=self.state.value, target_id=self.last_target.id)
+                self._last_action_forward = act_b.forward
+                self._last_action_mouse_dx = act_b.mouse_dx
+                return act_b
 
         # Si veníamos de ENGAGE y perdimos target -> SEARCH
         if self.state == StateName.ENGAGE and target is None and self.last_target is not None:
@@ -231,26 +267,86 @@ class Policy:
             mouse_dx = self.search_dir * 80
             return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id)
 
-        # Atasco check (si forward y diff bajo)
-        # Esta lógica la maneja el policy pero diff_history viene de exterior
-        # Si detectamos atasco, ejecutar maniobra: back 0.5s + giro 90-180 + jump
-        # Aquí generamos acción de maniobra si estamos en PATROL y stuck
-        if diff_history is not None and self.state == StateName.PATROL:
-            # verificar stuck
-            thresh = self.cfg.patrol.stuck_diff_threshold
-            need = self.cfg.patrol.stuck_frames
-            if len(diff_history) >= need and all(d < thresh for d in diff_history[-need:]):
-                # maniobra
-                # Elegir giro
-                turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
-                turn = turn * self.rng.choice([-1, 1])
-                # reset diff history? No, exterior maneja
-                return Action(
-                    backward=True,
-                    mouse_dx=turn,
-                    jump=self.rng.random() < 0.5,
-                    state="STUCK_MANEUVER",
-                )
+        # Detección de atasco (corregida): motion 160x90 con ignore_zones, diff 0.3s
+        # + fallback por tiempo recto sin giro
+        # Usar nuevos parámetros si existen, sino fallback a patrol
+        try:
+            thresh = getattr(self.cfg, "stuck_motion_thresh", self.cfg.patrol.stuck_diff_threshold)
+        except Exception:
+            thresh = 2.5
+        try:
+            stuck_time = getattr(self.cfg, "stuck_time_s", 1.5)
+        except Exception:
+            stuck_time = 1.5
+        try:
+            max_straight = getattr(self.cfg, "patrol_max_straight_s", 8.0)
+        except Exception:
+            max_straight = 8.0
+
+        # Resolver motion_score actual
+        cur_motion = motion_score
+        if cur_motion is None and diff_history is not None and len(diff_history) > 0:
+            cur_motion = float(diff_history[-1])
+
+        # Criterio principal: PATROL forward + sin giro + motion bajo umbral durante stuck_time
+        if self.state == StateName.PATROL:
+            # usar forward del último paso (si no hay, asumir PATROL default forward True)
+            last_forward = getattr(self, "_last_action_forward", True)
+            # si no hay historial previo, asumir que estábamos en forward si estamos en PATROL
+            if last_forward is None:
+                last_forward = True
+            is_forward = last_forward  # próximo act será forward, pero chequeamos historial
+
+            # movimiento bajo umbral?
+            is_low_motion = cur_motion is not None and cur_motion < thresh
+            had_turn = had_recent_turn
+
+            if is_forward and not had_turn and is_low_motion:
+                if self._stuck_low_since is None:
+                    self._stuck_low_since = now
+                elif now - self._stuck_low_since >= stuck_time:
+                    # atasco confirmado
+                    self._stuck_low_since = None
+                    self._patrol_straight_start = None
+                    turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
+                    turn = turn * self.rng.choice([-1, 1])
+                    act_stuck = Action(
+                        backward=True,
+                        mouse_dx=turn,
+                        jump=self.rng.random() < 0.5,
+                        state="STUCK_MANEUVER",
+                    )
+                    self._last_action_forward = act_stuck.forward
+                    self._last_action_mouse_dx = act_stuck.mouse_dx
+                    return act_stuck
+            else:
+                # movimiento o giro resetea acumulación
+                self._stuck_low_since = None
+
+            # Fallback: PATROL recto > patrol_max_straight_s sin ningún giro
+            if is_forward:
+                if self._patrol_straight_start is None:
+                    self._patrol_straight_start = now
+                # si hubo giro, reiniciar
+                if had_turn:
+                    self._patrol_straight_start = now
+                elif now - self._patrol_straight_start > max_straight:
+                    self._patrol_straight_start = now
+                    self._stuck_low_since = None
+                    turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
+                    turn = turn * self.rng.choice([-1, 1])
+                    act_time = Action(
+                        backward=True,
+                        mouse_dx=turn,
+                        jump=self.rng.random() < 0.5,
+                        state="STUCK_MANEUVER",
+                    )
+                    self._last_action_forward = act_time.forward
+                    self._last_action_mouse_dx = act_time.mouse_dx
+                    return act_time
+            else:
+                self._patrol_straight_start = None
+
 
         # PATROL default
         self._transition(StateName.PATROL) if self.state not in (StateName.PATROL, StateName.ENGAGE, StateName.SEARCH, StateName.ACQUIRE, StateName.RELOAD, StateName.DEAD) else None
@@ -272,4 +368,6 @@ class Policy:
             act.right = self.strafe_toggle == 1
             self.last_strafe_t = now
             self.next_strafe_interval = self._rand_strafe_interval()
+        self._last_action_forward = act.forward
+        self._last_action_mouse_dx = act.mouse_dx
         return act

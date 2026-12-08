@@ -19,7 +19,7 @@ from cs2bot.agent.filters import apply_filters
 from cs2bot.agent.tracker import Tracker
 from cs2bot.agent.state import GSIStateManager
 from cs2bot.agent.policy import Policy, Action
-from cs2bot.agent.motion import frame_diff_metric
+from cs2bot.agent.motion import MotionBuffer, frame_diff_metric
 from cs2bot.agent.aim import BurstController
 from cs2bot.vision.detector import Detection
 
@@ -123,6 +123,10 @@ def run_agent_loop(
     e2e_times: list[float] = []
     prev_frame = None
     diff_history: list[float] = []
+    motion_buffer = MotionBuffer(delay_s=0.3, clock=clock)
+    max_patrol_stuck_racha = 0.0
+    patrol_low_start: float | None = None
+    metrics_state: dict = {}
     # save-dir manejo
     saved_engage = 0
     saved_patrol = 0
@@ -372,6 +376,9 @@ def run_agent_loop(
                 "state": action.state,
                 "dets_raw": len(dets_raw),
                 "dets_filt": len(dets_filt),
+                "motion_score": metrics_state.get("motion_score"),
+                "stuck_candidate": metrics_state.get("stuck_candidate", False),
+                "stuck_accum_s": metrics_state.get("stuck_accum_s", 0.0),
                 "target_id": target.id if target else None,
                 "err_x": err_x,
                 "err_y": err_y,
@@ -494,6 +501,15 @@ def run_agent_loop(
     lines.append(f"Disparos: {shots}")
     lines.append(f"Ráfagas: {bursts}")
     lines.append(f"Atascos: {stuck_events}")
+    # atascos por tiempo + max racha PATROL forward motion<umbral (diagnóstico wall stare)
+    try:
+        lines.append(f"atascos_por_tiempo: {stuck_events}")
+    except Exception:
+        pass
+    try:
+        lines.append(f"max_racha_PATROL_forward_motion_bajo_umbral_s: {max_patrol_stuck_racha:.2f}")
+    except Exception:
+        pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
     lines.append(f"Tiempo en DEAD: {dead_time:.1f}s")
     lines.append(f"Frames guardados ENGAGE: {saved_engage}/40 PATROL: {saved_patrol}/10")
