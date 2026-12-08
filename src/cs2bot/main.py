@@ -682,10 +682,10 @@ def input_test(
         typer.echo("Modo dry-run: no se enviará entrada real.")
 
     def _run_sequence(ctrl):  # type: ignore[no-untyped-def]
-        typer.echo("1/5: caminar adelante 0.3s (w)...")
+        typer.echo("1/6: caminar adelante 0.3s (w)...")
         ctrl.hold("w", 0.3)
         typer.echo("   -> w hecho")
-        typer.echo("2/5: mover mouse 60px derecha en pasos...")
+        typer.echo("2/6: mover mouse 60px derecha en pasos...")
         for _ in range(3):
             ctrl.mouse_move(20, 0)
             try:
@@ -693,7 +693,7 @@ def input_test(
             except EmergencyStopError:
                 raise
         typer.echo("   -> 60px derecha")
-        typer.echo("3/5: mover mouse 60px izquierda en pasos...")
+        typer.echo("3/6: mover mouse 60px izquierda en pasos...")
         for _ in range(3):
             ctrl.mouse_move(-20, 0)
             try:
@@ -701,10 +701,10 @@ def input_test(
             except EmergencyStopError:
                 raise
         typer.echo("   -> 60px izquierda")
-        typer.echo("4/5: salto (space)...")
+        typer.echo("4/6: salto (space)...")
         ctrl.tap("space", 0.05)
         typer.echo("   -> salto hecho")
-        typer.echo("5/5: agacharse 0.3s (ctrl)...")
+        typer.echo("5/6: agacharse 0.3s (ctrl)...")
         ctrl.hold("ctrl", 0.3)
         typer.echo("   -> agachado")
         typer.echo("6/6: click izquierdo...")
@@ -867,7 +867,7 @@ def match_cfg(
     typer.echo("     (en CS2 la carpeta sigue llamándose 'csgo').")
     typer.echo("  2. Lanzá CS2 con:")
     typer.echo(f"     {launch_opts}")
-    typer.echo("     (siempre incluye -insecure; el proyecto nunca lanza el juego)")
+    typer.echo("     (siempre incluye -insecure; el juego debe ocupar todo el monitor porque la captura toma el monitor completo)")
     typer.echo("  3. En la consola del menú principal (~), ejecutá:")
     typer.echo(f"     exec cs2bot_pre")
     typer.echo(f"     map {settings.map_name}")
