@@ -71,7 +71,9 @@ agente se niega a arrancar.
 │   │   └── cfg.py            # render_pre/match_cfg, write_match_cfgs, launch_options
 │   ├── vision/
 │   │   ├── __init__.py
-│   │   └── classes.py        # CLASS_NAMES=("ct","t") cls0 CT cls1 T
+│   │   ├── classes.py        # CLASS_NAMES=("ct","t") cls0 CT cls1 T
+│   │   ├── detector.py       # Detection, aim_point, UltralyticsBackend, Detector, filter
+│   │   └── training.py       # build_train_args, preflight_dataset
 │   ├── labeling/
 │   │   ├── __init__.py
 │   │   ├── yolo_format.py    # Box cls/cx/cy/w/h, box_from/to_pixels, parse/serialize/validate
@@ -107,7 +109,11 @@ agente se niega a arrancar.
 │   ├── test_labeling_session_store.py
 │   ├── test_collect.py
 │   ├── test_dataset.py
-│   └── test_cli_help.py
+│   ├── test_cli_help.py
+│   ├── test_detector.py
+│   ├── test_training.py
+│   ├── test_import_isolation.py
+│   └── test_detector_cli.py
 └── scripts/
     └── .gitkeep
 ```
@@ -581,3 +587,64 @@ y preparar un dataset YOLO para entrenar un detector en el Paso 6B (este paso
 > **Aviso:** `data/` y `runs/` están en `.gitignore`. **No subas** frames ni
 > datasets a GitHub. Si `dataset-prepare` falla por validación, corregí el
 > `.txt` indicado (`archivo:línea:problema`) antes de reintentar.
+
+## Detector de enemigos (YOLO)
+
+Entrena y usa un detector YOLO que distingue **jugadores/bots por equipo** (`ct`/`t`). No decide quién es enemigo: eso lo hace el **agente del Paso 7** usando el equipo propio que da GSI. El detector solo reconoce “hay un CT/T aquí”.
+
+### Instalación del extra
+
+```bash
+pip install -e .              # base (sin ultralytics)
+pip install -e ".[vision]"    # con detector (ultralytics>=8.3)
+```
+
+> **Windows - GPU vs CPU:** `pip` instala por defecto `torch` **solo CPU**. Si tenés una GPU NVIDIA y querés usar CUDA, instalá `torch` con CUDA **antes** del extra, con el comando exacto que indica [pytorch.org](https://pytorch.org/get-started/locally/) según tu versión de CUDA (no uses un comando genérico desactualizado). Verificá la GPU con:
+> ```bash
+> python -c "import torch; print(torch.cuda.is_available())"
+> ```
+> Si devuelve `False` usarás CPU (muy lento para entrenar).
+
+Ultralytics descarga los pesos base `yolov8n.pt` (o el que elijas con `--model`) **de Internet la primera vez**; está documentado también en `--help` de `detector-train`.
+
+### Flujo
+
+1. **Entrenar:**
+   ```bash
+   python -m cs2bot.main detector-train --data data/dataset/dataset.yaml --model yolov8n.pt --epochs 50 --imgsz 640 --batch 16 --device auto --project runs/detect --name cs2bot --patience 20
+   # con pocos datos probá 10 épocas para humo:
+   python -m cs2bot.main detector-train --data data/dataset/dataset.yaml --epochs 3 --imgsz 640 --yes
+   ```
+   - Corre `preflight_dataset`: verifica que `data.yaml` tenga `path/train/val/names`, que `images/train|val` existan con imágenes y que cada imagen tenga su `.txt` en `labels/`, que `names` coincida con `CLASS_NAMES`. Errores → lista y `exit 1`. Avisos si `train<100` o `val<20` → muestra y pide confirmación (salvo `--yes`).
+   - Imprime dispositivo elegido (`auto` → `0` si `torch.cuda.is_available()` sino `cpu`). Si es `cpu` avisa que va a ser **MUY lento** y sugiere bajar `--epochs/--imgsz` o entrenar en **Google Colab** y traer solo `best.pt` a `models/`.
+   - Avisa si CS2 está corriendo (compite por GPU, mejor cerrarlo).
+   - Al terminar imprime `best.pt` (`runs/detect/cs2bot/weights/best.pt`) y métricas por clase `precision/recall/mAP50/mAP50-95` si están disponibles (si no, las omite).
+
+2. **Evaluar:**
+   ```bash
+   python -m cs2bot.main detector-eval --weights runs/detect/cs2bot/weights/best.pt --data data/dataset/dataset.yaml --imgsz 640 --device auto
+   ```
+   Corre `model.val()` y muestra `mp/mr/map50/map` y `maps` por clase.
+
+3. **Predecir:**
+   ```bash
+   python -m cs2bot.main detector-predict --weights runs/detect/cs2bot/weights/best.pt --image data/frames/demo/frame_000001.jpg --conf 0.25
+   python -m cs2bot.main detector-predict --weights runs/detect/cs2bot/weights/best.pt --dir data/frames/demo --conf 0.25 --out-dir runs/predict/20240101_120000
+   ```
+   Guarda imágenes anotadas con los mismos colores del etiquetador (`ct` azul `t` naranja) y `predictions.jsonl` con `file/detections{cls,name,conf,x1,y1,x2,y2}`.
+
+4. **Benchmark en vivo:**
+   ```bash
+   python -m cs2bot.main detector-bench --weights runs/detect/cs2bot/weights/best.pt --seconds 15 --conf 0.25 --device auto --save-last /tmp/last.jpg
+   ```
+   Usa `ScreenCapture` **real** + `Detector` **sin input al juego** (ejecutar CS2 en ventana sin foco no es problema porque no manda input). Reporta FPS de captura, latencia inferencia `avg/p95`, FPS e2e (captura+inferencia) y promedio de detecciones por frame. Guarda opcionalmente último frame anotado. Para con `--seconds` o **F10** (EmergencyStop best-effort en Linux).
+
+### Qué mirar en métricas
+
+- **mAP50 por clase** es la métrica principal. Con pocas imágenes (<200) los números de `val` son **muy ruidosos**: puede dar 0.9 o 0.1 por azar. No confíes en un solo run.
+- Si da mal: **más datos y más variedad** (mapas/distancias/iluminación), revisá etiquetas (cajas mal encuadradas, clases invertidas), agregá **imágenes vacías** para bajar falsos positivos (el detector aprende qué NO es jugador).
+- **Flip horizontal** por defecto de ultralytics es aceptable para jugadores (izquierda/derecha es simétrico). No uses volteo vertical ni augmentations raras; los defaults están bien.
+
+> **Objetivo del detector:** solo reconoce jugadores/bots por equipo (`ct`/`t`). Decidir quién es enemigo es trabajo del agente del Paso 7, usando el equipo propio que da GSI (si sos CT, enemigos=T y viceversa). No etiquetes “enemigo”/“aliado” en el dataset.
+
+Los pesos `*.pt` no se commitean (`.gitignore` los ignora). Podés entrenar en Colab y traer solo `best.pt` a `models/` o `runs/detect/`.
