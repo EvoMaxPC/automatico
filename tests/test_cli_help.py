@@ -36,7 +36,11 @@ def test_cli_dataset_prepare_help():
     assert result.exit_code == 0
     assert "--val-fraction" in result.output or "--src" in result.output
 
-def test_cli_label_no_display(tmp_path):
+def test_cli_label_no_display(tmp_path, monkeypatch):
+    # Hacer el test independiente de la máquina: forzar _has_display=False sin abrir ventanas
+    import cs2bot.labeling.gui as gui_mod
+
+    monkeypatch.setattr(gui_mod, "_has_display", lambda: False)
     # crear dir con imágenes
     img = np.zeros((10,10,3), dtype=np.uint8)
     cv2.imwrite(str(tmp_path / "a.jpg"), img)

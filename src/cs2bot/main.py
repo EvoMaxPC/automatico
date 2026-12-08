@@ -1216,23 +1216,12 @@ def label(
         typer.secho(f"No hay imágenes en {p}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    # Intentar GUI
+    # Intentar GUI: usar helper centralizado para que los tests puedan mockearlo
     try:
-        # Lazy import de cv2.highgui
-        import cv2  # type: ignore[import-untyped]
+        from cs2bot.labeling.gui import _has_display
 
-        # Verificar display disponible (Linux headless)
-        import os
-
-        if os.name != "nt" and "DISPLAY" not in os.environ and "WAYLAND_DISPLAY" not in os.environ:
-            raise RuntimeError("no hay interfaz gráfica disponible (sin DISPLAY)")
-
-        # Intentar crear ventana dummy
-        try:
-            cv2.namedWindow("test_label", cv2.WINDOW_NORMAL)
-            cv2.destroyWindow("test_label")
-        except Exception as exc:
-            raise RuntimeError(f"no hay interfaz gráfica disponible: {exc}") from exc
+        if not _has_display():
+            raise RuntimeError("no hay interfaz gráfica disponible")
     except RuntimeError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
