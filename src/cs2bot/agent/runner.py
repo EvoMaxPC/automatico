@@ -110,6 +110,8 @@ def run_agent_loop(
     state_time: dict[str, float] = {}
     state_last_enter = start_t
     last_state = policy.state.value
+    state_episodes: dict[str, int] = {last_state: 1}
+    state_durations: dict[str, list[float]] = {}
     shots = 0
     bursts = 0
     stuck_events = 0
@@ -319,10 +321,14 @@ def run_agent_loop(
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
 
-            # verificar si estado cambió para métricas de tiempo
+            # verificar si estado cambió para métricas de tiempo y episodios
             if action.state != last_state:
                 # acumular tiempo en estado anterior
-                state_time[last_state] = state_time.get(last_state, 0.0) + (now - state_last_enter)
+                dur = now - state_last_enter
+                state_time[last_state] = state_time.get(last_state, 0.0) + dur
+                state_durations.setdefault(last_state, []).append(dur)
+                # nuevo episodio para el nuevo estado
+                state_episodes[action.state] = state_episodes.get(action.state, 0) + 1
                 last_state = action.state
                 state_last_enter = now
                 if action.state == "STUCK_MANEUVER":
@@ -352,6 +358,14 @@ def run_agent_loop(
                 ax, ay = aim_point(target.det, effective_cfg.aim_height_frac)
                 err_x = ax - effective_cfg.crosshair_xy[0]
                 err_y = ay - effective_cfg.crosshair_xy[1]
+            # campos nuevos: conf y tamaño del blanco y mejor detección filtrada
+            target_conf = target.det.conf if target else None
+            target_w = target.det.width if target else None
+            target_h = target.det.height if target else None
+            best_det = max(dets_filt, key=lambda d: d.conf) if dets_filt else None
+            best_det_conf = best_det.conf if best_det else None
+            best_det_w = best_det.width if best_det else None
+            best_det_h = best_det.height if best_det else None
 
             log_entry = {
                 "t": round(now - start_t, 3),
@@ -361,6 +375,12 @@ def run_agent_loop(
                 "target_id": target.id if target else None,
                 "err_x": err_x,
                 "err_y": err_y,
+                "target_conf": target_conf,
+                "target_w": target_w,
+                "target_h": target_h,
+                "best_det_conf": best_det_conf,
+                "best_det_w": best_det_w,
+                "best_det_h": best_det_h,
                 "action": {
                     "forward": action.forward,
                     "mouse_dx": action.mouse_dx,
@@ -425,7 +445,9 @@ def run_agent_loop(
         # acumular último estado
         try:
             now = clock()
-            state_time[last_state] = state_time.get(last_state, 0.0) + (now - state_last_enter)
+            dur = now - state_last_enter
+            state_time[last_state] = state_time.get(last_state, 0.0) + dur
+            state_durations.setdefault(last_state, []).append(dur)
             if dead_start is not None:
                 dead_time += now - dead_start
             if paused_start is not None:
@@ -449,6 +471,10 @@ def run_agent_loop(
     # resumen
     total_frames = frame_count
     fps_e2e = total_frames / (clock() - start_t) if (clock() - start_t) > 0 else 0
+    try:
+        acquire_timeouts = getattr(policy, "acquire_timeouts", 0)
+    except Exception:
+        acquire_timeouts = 0
     resumen_path = output_dir / "resumen.txt"
     lines = [
         f"Frames totales: {total_frames}",
@@ -456,7 +482,15 @@ def run_agent_loop(
         f"Segundos por estado:",
     ]
     for st, tm in state_time.items():
-        lines.append(f"  {st}: {tm:.1f}s")
+        ep = state_episodes.get(st, 1 if tm > 0 else 0)
+        durs = state_durations.get(st, [])
+        if durs:
+            avg = sum(durs) / len(durs) if durs else 0
+            mx = max(durs) if durs else 0
+            lines.append(f"  {st}: {tm:.1f}s (episodios: {ep}, media: {avg:.2f}s, max: {mx:.2f}s)")
+        else:
+            lines.append(f"  {st}: {tm:.1f}s (episodios: {ep})")
+    lines.append(f"Acquire timeouts: {acquire_timeouts}")
     lines.append(f"Disparos: {shots}")
     lines.append(f"Ráfagas: {bursts}")
     lines.append(f"Atascos: {stuck_events}")
@@ -475,6 +509,9 @@ def run_agent_loop(
         "frames": total_frames,
         "fps": fps_e2e,
         "state_time": state_time,
+        "state_episodes": state_episodes,
+        "state_durations": state_durations,
+        "acquire_timeouts": acquire_timeouts,
         "shots": shots,
         "bursts": bursts,
         "stuck": stuck_events,
