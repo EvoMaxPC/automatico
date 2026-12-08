@@ -31,7 +31,7 @@ EXTENDED_SCANCODES = {0x48, 0x50, 0x4B, 0x4D}
 ULONG_PTR = ctypes.c_size_t
 DWORD = ctypes.c_uint32
 WORD = ctypes.c_uint16
-LONG = ctypes.c_long
+LONG = ctypes.c_int32
 
 # Estructuras Windows definidas a nivel de módulo para poder construirlas en Linux
 class MOUSEINPUT(ctypes.Structure):
