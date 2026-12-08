@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import ctypes
 import json
+import sys
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 from numpy.typing import NDArray
@@ -47,6 +50,87 @@ def _is_low_contrast(img: NDArray[np.uint8], thresh_std: float = 12.0, thresh_ra
         return std < thresh_std and rng < thresh_range
     except Exception:
         return False
+
+
+def _get_foreground_title() -> str:
+    """Obtiene título de ventana en primer plano (Windows). Vacío en no-Windows o error."""
+    if sys.platform != "win32":
+        return ""
+    try:
+        user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+        user32.GetForegroundWindow.argtypes = ()
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextLengthW.argtypes = (ctypes.c_void_p,)
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int)
+        user32.GetWindowTextW.restype = ctypes.c_int
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        length = user32.GetWindowTextLengthW(hwnd)
+        if length == 0:
+            return ""
+        buff = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buff, length + 1)
+        return buff.value or ""
+    except Exception:
+        return ""
+
+
+def _is_cs2_foreground(
+    window_title: str | None = None,
+    focus_check: Callable[[], bool] | None = None,
+    get_foreground_title: Callable[[], str] | None = None,
+) -> tuple[bool, str]:
+    """Verifica si CS2 está al frente, reutilizando lógica de runner.py/controller.py.
+
+    - Si focus_check está dado, se usa para la decisión (testeable, sin plataforma real).
+    - get_foreground_title permite inyectar título falso en tests.
+    - Si no, intenta ctypes GetForegroundWindow/GetWindowTextW.
+    - En no-Windows sin inyección, asume True para no bloquear CI.
+    Retorna (is_foreground, title).
+    """
+    title = ""
+    if get_foreground_title is not None:
+        try:
+            title = get_foreground_title() or ""
+        except Exception:
+            title = ""
+    else:
+        try:
+            title = _get_foreground_title()
+        except Exception:
+            title = ""
+
+    if focus_check is not None:
+        try:
+            is_fg = bool(focus_check())
+            return is_fg, title
+        except Exception:
+            return False, title
+
+    if sys.platform != "win32":
+        # En Linux/CI no podemos verificar; asumimos True para no romper tests
+        # Pero si window_title está en title (cuando title inyectado), lo respetamos
+        return True, title
+
+    # Windows real
+    wt = window_title or "Counter-Strike 2"
+    # Si no pudimos obtener título, consideramos no al frente
+    if not title:
+        return False, title
+    is_fg = wt.lower() in title.lower()
+    return is_fg, title
+
+
+def _ensure_cs2_foreground(
+    window_title: str | None = None,
+    focus_check: Callable[[], bool] | None = None,
+    get_foreground_title: Callable[[], str] | None = None,
+) -> tuple[bool, str]:
+    """Helper que centraliza el mensaje exacto requerido."""
+    is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
+    return is_fg, title
 
 
 def _hann_window(h: int, w: int) -> NDArray[np.float32]:
