@@ -669,11 +669,22 @@ def run_calibration(
     output_path: Path | None = None,
     debug_dir: Path | None = None,
     clock: callable = None,
+    focus_check: Callable[[], bool] | None = None,
+    get_foreground_title: Callable[[], str] | None = None,
+    window_title: str | None = None,
+    wait_focus: bool = False,
 ) -> CalibrationResult:
     """Procedimiento completo de calibración robusta."""
     from cs2bot.config import PROJECT_ROOT, load_config
 
     cfg = load_config()
+    if window_title is None:
+        try:
+            window_title = cfg.game.window_title
+        except Exception:
+            window_title = "Counter-Strike 2"
+    if not window_title:
+        window_title = "Counter-Strike 2"
     if debug_dir is None:
         debug_dir = PROJECT_ROOT / cfg.experiment.output_dir / "calibration_debug"
     debug_dir.mkdir(parents=True, exist_ok=True)
@@ -693,13 +704,60 @@ def run_calibration(
         except Exception:
             pass
 
-    # countdown
-    for i in range(countdown_s, 0, -1):
-        print(f"Calibración: enfoca CS2 en {i}s... (F10 para cancelar)")
-        time.sleep(1)
-        if emergency.triggered:
+    def _check_focus_or_abort_before_move():
+        is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
+        if not is_fg:
+            display = title if title else "desconocida"
+            msg = f"CS2 no está al frente (ventana actual: {display})"
+            print(msg)
             _return_to_origin()
-            raise RuntimeError("Calibración cancelada por emergencia F10")
+            raise RuntimeError(msg)
+        return is_fg, title
+
+    # countdown con reporte de foco
+    if wait_focus:
+        print("Esperando a que CS2 tenga el foco (máx 60s, F10 para cancelar)...")
+        waited = 0
+        focused = False
+        last_title = ""
+        while waited < 60:
+            if emergency.triggered:
+                _return_to_origin()
+                raise RuntimeError("Calibración cancelada por emergencia F10")
+            is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
+            last_title = title
+            if is_fg:
+                print(f"CS2 al frente (ventana: {title or window_title}) - iniciando cuenta 3s")
+                focused = True
+                break
+            else:
+                display = title if title else "desconocida"
+                print(f"  Esperando... CS2 no está al frente (ventana actual: {display}) {waited+1}/60")
+            time.sleep(1)
+            waited += 1
+        if not focused:
+            display = last_title if last_title else "desconocida"
+            msg = f"CS2 no está al frente (ventana actual: {display}) tras 60s de espera"
+            print(msg)
+            _return_to_origin()
+            raise RuntimeError(msg)
+        for i in range(3, 0, -1):
+            is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
+            status = f"CS2 al frente (ventana: {title or window_title})" if is_fg else f"CS2 no está al frente (ventana actual: {title or 'desconocida'})"
+            print(f"Calibración: enfoca CS2 en {i}s... {status} (F10 para cancelar)")
+            time.sleep(1)
+            if emergency.triggered:
+                _return_to_origin()
+                raise RuntimeError("Calibración cancelada por emergencia F10")
+    else:
+        for i in range(countdown_s, 0, -1):
+            is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
+            status = f"CS2 al frente (ventana: {title or window_title})" if is_fg else f"CS2 no está al frente (ventana actual: {title or 'desconocida'})"
+            print(f"Calibración: enfoca CS2 en {i}s... {status} (F10 para cancelar)")
+            time.sleep(1)
+            if emergency.triggered:
+                _return_to_origin()
+                raise RuntimeError("Calibración cancelada por emergencia F10")
 
     # verificar captura inicial vacía
     try:
@@ -725,6 +783,9 @@ def run_calibration(
             except Exception as e:
                 _return_to_origin()
                 raise RuntimeError(f"Error captura antes de {counts}: {e}") from e
+
+            # verificar foco antes de mover (no enviar movimiento si no está al frente)
+            _check_focus_or_abort_before_move()
 
             # mover
             try:
@@ -765,12 +826,20 @@ def run_calibration(
 
             failure = _classify_failure(frame0, frame1, mean_diff, std0, std1, psr, ratio)
             if failure == "no_change":
-                # abortar rápido: no repetir si la imagen no cambió en primer paso
+                # distinguir con ventana en primer plano: foco incorrecto vs mouse no movió
+                is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
                 _return_to_origin()
-                raise RuntimeError(
-                    f"la imagen no cambió: el mouse no movió la vista o CS2 no está al frente (counts={counts}, diff={mean_diff:.1f}). "
-                    "Verificá que CS2 esté al frente en borderless windowed y que la sensibilidad no sea 0."
-                )
+                if not is_fg:
+                    display = title if title else "desconocida"
+                    raise RuntimeError(
+                        f"CS2 no está al frente (ventana actual: {display}) - la imagen no cambió (diff={mean_diff:.1f}) con counts={counts}. "
+                        "Verificá que CS2 esté al frente en borderless windowed."
+                    )
+                else:
+                    raise RuntimeError(
+                        f"la imagen no cambió: el mouse no movió la vista (counts={counts}, diff={mean_diff:.1f}). "
+                        "Verificá sensibilidad y que el juego no esté pausado/menú."
+                    )
             elif failure == "low_contrast":
                 _return_to_origin()
                 raise RuntimeError(
@@ -819,6 +888,7 @@ def run_calibration(
             except Exception as e:
                 _return_to_origin()
                 raise RuntimeError(f"Error captura antes vertical {counts}: {e}") from e
+            _check_focus_or_abort_before_move()
             try:
                 controller.mouse_move(0, counts)
                 total_dy += counts
@@ -849,8 +919,13 @@ def run_calibration(
                 mean_diff = 0.0
             failure = _classify_failure(frame0, frame1, mean_diff, std0, std1, psr, ratio)
             if failure == "no_change":
+                is_fg, title = _is_cs2_foreground(window_title, focus_check, get_foreground_title)
                 _return_to_origin()
-                raise RuntimeError(f"la imagen no cambió: el mouse no movió la vista o CS2 no está al frente (vertical counts={counts}, diff={mean_diff:.1f})")
+                if not is_fg:
+                    display = title if title else "desconocida"
+                    raise RuntimeError(f"CS2 no está al frente (ventana actual: {display}) - la imagen no cambió (diff={mean_diff:.1f}) vertical counts={counts}. Verificá foco.")
+                else:
+                    raise RuntimeError(f"la imagen no cambió: el mouse no movió la vista (vertical counts={counts}, diff={mean_diff:.1f})")
             elif failure == "low_contrast":
                 _return_to_origin()
                 raise RuntimeError(f"captura con poco contraste/textura vertical (std {std0:.1f}/{std1:.1f}) counts={counts}")
