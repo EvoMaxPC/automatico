@@ -105,6 +105,7 @@ def agent_calibrate(
     countdown: int = typer.Option(5, "--countdown", min=0, help="Segundos de cuenta atrás para enfocar CS2."),
     settle: float = typer.Option(0.4, "--settle", min=0.1, max=2.0, help="Segundos de espera tras mover el mouse."),
     output: Path | None = typer.Option(None, "--output", help="Ruta para calibration.json (por defecto runs/calibration.json)."),
+    debug_dir: Path | None = typer.Option(None, "--debug-dir", help="Carpeta para frames de debug (por defecto runs/calibration_debug)."),
 ) -> None:
     """Mide counts por píxel con correlación de fase."""
     cfg = _load(config_path)
@@ -166,6 +167,7 @@ def agent_calibrate(
                     countdown_s=countdown,
                     settle_s=settle,
                     output_path=output,
+                    debug_dir=debug_dir,
                 )
                 typer.echo(f"Calibración exitosa: x={result.counts_per_px_x:.4f} y={result.counts_per_px_y:.4f}")
     except RuntimeError as exc:
