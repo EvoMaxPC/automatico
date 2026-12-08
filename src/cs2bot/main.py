@@ -106,6 +106,26 @@ def run(
     """Inicia el agente (todavía no implementado)."""
     cfg = _load(config_path)
 
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -229,6 +249,26 @@ def gsi_listen(
     """Escucha estados de GSI, imprime uno por línea y opcionalmente los graba."""
     cfg = _load(config_path)
 
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -332,6 +372,26 @@ def capture_bench(
 ) -> None:
     """Mide el rendimiento de la captura de pantalla."""
     cfg = _load(config_path)
+
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
 
     try:
         assert_safe_environment(cfg)
@@ -475,6 +535,26 @@ def capture_snap(
     """Guarda capturas PNG numeradas para el dataset."""
     cfg = _load(config_path)
 
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
+
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -559,6 +639,26 @@ def input_emergency_test(
 ) -> None:
     """Prueba solo la tecla de emergencia (no envía entrada)."""
     cfg = _load(config_path)
+
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
 
     try:
         assert_safe_environment(cfg)
@@ -653,6 +753,11 @@ def input_test(
         "--mouse-return/--no-mouse-return",
         help="Si --no-mouse-return, el paso de volver a la izquierda no se ejecuta.",
     ),
+    crouch_key: str | None = typer.Option(
+        None,
+        "--crouch-key",
+        help="Tecla para agacharse (default: config keys.crouch).",
+    ),
 ) -> None:
     """Secuencia corta de entrada para validar el controlador."""
     # Validacion de --only con salida clara y exit code 2
@@ -665,6 +770,26 @@ def input_test(
         )
         raise typer.Exit(code=2)
     cfg = _load(config_path)
+
+    # Resolver tecla de agacharse: CLI override o config
+    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
+    try:
+        from cs2bot.control.keys import SCANCODES, resolve_scancode
+
+        key_norm = effective_crouch.strip().lower()
+        if key_norm not in SCANCODES:
+            raise ValueError
+        resolve_scancode(effective_crouch)
+    except Exception:
+        from cs2bot.control.keys import SCANCODES
+
+        valid = ", ".join(sorted(SCANCODES))
+        typer.secho(
+            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
 
     try:
         assert_safe_environment(cfg)
@@ -744,7 +869,7 @@ def input_test(
     if only_norm in ("all", "jump"):
         _steps.append(("salto (space)", lambda c: c.tap("space", 0.05), "salto hecho"))
     if only_norm in ("all", "crouch"):
-        _steps.append((f"agacharse {hold:g}s (ctrl)", lambda c, h=hold: c.hold("ctrl", h), "agachado"))
+        _steps.append((f"agacharse {hold:g}s ({effective_crouch})", lambda c, h=hold, ck=effective_crouch: c.hold(ck, h), "agachado"))
     if only_norm in ("all", "click"):
         _steps.append(("click izquierdo", lambda c: c.click("left", 0.05), "click hecho"))
 
