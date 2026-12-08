@@ -65,6 +65,11 @@ agent:
   latency_comp_ms: 150
   acquire_timeout_s: 1.0
   acquire_cooldown_s: 3.0
+  # Atascos / precisión (defaults verificados con sintéticos pared vs movimiento)
+  stuck_motion_thresh: 2.5
+  stuck_time_s: 1.5
+  patrol_max_straight_s: 8.0
+  strafe_while_firing: false
   patrol:
     yaw_sweep_counts: 300
     turn_interval_s: [3.0, 6.0]

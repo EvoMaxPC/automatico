@@ -156,6 +156,11 @@ class AgentConfig(BaseModel):
     latency_comp_ms: int = Field(default=150, ge=0)
     acquire_timeout_s: float = Field(default=1.0, ge=0.1, le=10.0, description="Tiempo máximo en ACQUIRE sin confirmar antes de volver a PATROL")
     acquire_cooldown_s: float = Field(default=3.0, ge=0.0, le=10.0, description="Tiempo que se ignora pista no confirmada tras timeout")
+    # Atascos / movimiento
+    stuck_motion_thresh: float = Field(default=2.5, ge=0.0, description="Umbral de motion_score para considerar sin movimiento")
+    stuck_time_s: float = Field(default=1.5, ge=0.1, le=10.0, description="Tiempo continuo bajo umbral para declarar atasco (con forward y sin giro)")
+    patrol_max_straight_s: float = Field(default=8.0, ge=1.0, le=30.0, description="Máximo en PATROL forward sin giro antes de forzar giro")
+    strafe_while_firing: bool = Field(default=False, description="Si false, no hace strafe cuando fire=true (parada counter-strafe para precisión)")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(
