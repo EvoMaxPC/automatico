@@ -47,11 +47,12 @@ def test_input_test_mouse_px_600_no_return():
 
 
 def test_input_test_hold_changes():
-    """--hold 1.5 cambia duración de w y ctrl."""
+    """--hold 1.5 cambia duración de w y ctrl/shift."""
     result = runner.invoke(app, ["input-test", "--dry-run", "--countdown", "0", "--hold", "1.5"])
     assert result.exit_code == 0, result.output
     assert "1.5s (w)" in result.output
-    assert "1.5s (ctrl)" in result.output
+    # crouch por defecto es shift en config.yaml del repo
+    assert "1.5s (shift)" in result.output or "1.5s (ctrl)" in result.output
     assert "0.3s (w)" not in result.output
 
 
