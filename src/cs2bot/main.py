@@ -1858,6 +1858,7 @@ def detector_bench(
     conf: float = typer.Option(0.25, "--conf", min=0.0, max=1.0, help="Umbral."),
     device: str = typer.Option("auto", "--device", help="Dispositivo."),
     save_last: Path | None = typer.Option(None, "--save-last", help="Guardar último frame anotado."),
+    save_dir: Path | None = typer.Option(None, "--save-dir", help="Carpeta donde guardar frames anotados muestreados."),
 ) -> None:
     """Benchmark de captura + inferencia."""
     _require_vision_extra()
@@ -1923,6 +1924,14 @@ def detector_bench(
 
     COLORS = {0: (255, 0, 0), 1: (0, 128, 255)}
 
+    # Preparar save-dir si se pide
+    if save_dir is not None:
+        try:
+            Path(save_dir).mkdir(parents=True, exist_ok=True)
+        except Exception as exc:
+            typer.secho(f"Error al crear save-dir {save_dir}: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+
     try:
         with cap:
             typer.echo(f"Midiendo {seconds}s (F10 para parar)...")
@@ -1930,8 +1939,25 @@ def detector_bench(
             grab_times: list[float] = []
             e2e_times: list[float] = []
             det_counts: list[int] = []
+            confidences: list[float] = []
+            timestamps: list[float] = []
+            # para resumen
             last_vis = None
+            first_latency_ms: float | None = None
+            warned_empty = False
 
+            # control de guardado save-dir
+            saved_det_count = 0
+            last_save_det_time = -1e9
+            # para vacíos repartidos: target times espaciados uniformemente
+            empty_target_idx = 0
+            empty_targets: list[float] = []
+            if save_dir is not None and seconds > 0:
+                # 10 intervalos equidistantes
+                empty_targets = [(i + 0.5) * seconds / 10.0 for i in range(10)]
+            saved_empty_count = 0
+
+            # para throughput y first frame handling
             start = time.perf_counter()
             last_print = start
             total_frames = 0
@@ -1953,6 +1979,18 @@ def detector_bench(
                 t1 = time.perf_counter()
                 grab_times.append((t1 - t0) * 1000.0)
 
+                # aviso captura vacía (solo una vez, antes de medir)
+                if not warned_empty:
+                    try:
+                        import numpy as np
+
+                        # std bajo indica pantalla casi uniforme (negra/logo)
+                        if float(np.std(frame)) < 10.0:
+                            typer.secho("La captura parece vacía: ¿está CS2 al frente?", fg=typer.colors.YELLOW)
+                        warned_empty = True
+                    except Exception:
+                        warned_empty = True
+
                 # inference
                 t2 = time.perf_counter()
                 try:
@@ -1961,11 +1999,20 @@ def detector_bench(
                     typer.secho(f"Error de inferencia: {exc}", fg=typer.colors.RED, err=True)
                     raise typer.Exit(code=1) from exc
                 t3 = time.perf_counter()
-                latencies.append((t3 - t2) * 1000.0)
+                cur_lat = (t3 - t2) * 1000.0
+                latencies.append(cur_lat)
+                if first_latency_ms is None:
+                    first_latency_ms = cur_lat
                 e2e_times.append((t3 - t0) * 1000.0)
                 det_counts.append(len(dets))
+                timestamps.append(time.perf_counter() - start)
+                for d in dets:
+                    try:
+                        confidences.append(float(d.conf))
+                    except Exception:
+                        pass
 
-                # visual para save_last
+                # visual para save_last y save_dir
                 vis = frame.copy()
                 for d in dets:
                     color = COLORS.get(d.cls, (0, 255, 0))
@@ -1973,6 +2020,70 @@ def detector_bench(
                     cv2.putText(vis, f"{d.name} {d.conf:.2f}", (int(d.x1), max(10, int(d.y1) - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
                 last_vis = vis
                 total_frames += 1
+
+                # guardado save_dir
+                if save_dir is not None:
+                    elapsed = time.perf_counter() - start
+                    nd = len(dets)
+                    max_conf = max((float(d.conf) for d in dets), default=0.0)
+                    should_save = False
+                    if nd >= 1:
+                        # máx 1 cada 0.5s, tope 60
+                        if saved_det_count < 60 and (elapsed - last_save_det_time) >= 0.5:
+                            should_save = True
+                            last_save_det_time = elapsed
+                    else:
+                        # vacíos: hasta 10 repartidos
+                        if saved_empty_count < 10 and empty_targets:
+                            # si pasamos el target, guardar este
+                            if empty_target_idx < len(empty_targets) and elapsed >= empty_targets[empty_target_idx]:
+                                should_save = True
+                                # avanzar índice hasta superar elapsed para no guardar dos en mismo intervalo
+                                # pero si no hay candidatos en intervalo, se perderá; por eso avanzamos uno
+                                empty_target_idx += 1
+                                # también saltar targets ya superados sin guardar (si hubo det)
+                                while empty_target_idx < len(empty_targets) and elapsed >= empty_targets[empty_target_idx] + (seconds / 10.0):
+                                    empty_target_idx += 1
+                        elif saved_empty_count < 10 and not empty_targets:
+                            # seconds==0 o muy corto, fallback simple 1 cada 0.5s
+                            if saved_empty_count == 0 or (elapsed - last_save_det_time) >= 0.5:
+                                should_save = True
+
+                    if should_save:
+                        # nombre: tXXXs_Ndet_cX.XX.jpg
+                        # zero-padded 3 dígitos para segundos
+                        sec_int = int(elapsed)
+                        fname = f"t{sec_int:03d}s_{nd}det_c{max_conf:.2f}.jpg"
+                        out_path = Path(save_dir) / fname
+                        # evitar colisión: añadir sufijo si existe
+                        if out_path.exists():
+                            base = out_path.stem
+                            suffix = 1
+                            while True:
+                                cand = Path(save_dir) / f"{base}_{suffix}.jpg"
+                                if not cand.exists():
+                                    out_path = cand
+                                    break
+                                suffix += 1
+                        try:
+                            cv2.imwrite(str(out_path), vis)
+                            if nd >= 1:
+                                saved_det_count += 1
+                            else:
+                                saved_empty_count += 1
+                                # actualizar last_save_det_time para evitar colisión temporal si usamos fallback?
+                                # no necesario para separados
+                        except Exception:
+                            pass
+                    else:
+                        # si no guardamos pero es vacío, avanzar target si lo superamos sin oportunidad?
+                        # necesitamos avanzar índice aunque no haya vacío en ese slice para no quedarse atascado
+                        if nd >= 1 and empty_targets and empty_target_idx < len(empty_targets) and elapsed >= empty_targets[empty_target_idx] + (seconds / 10.0):
+                            # perdimos la ventana de ese target (no había vacío), saltar
+                            empty_target_idx += 1
+                            while empty_target_idx < len(empty_targets) and elapsed >= empty_targets[empty_target_idx]:
+                                # si hay varios perdidos, avanzar
+                                empty_target_idx += 1
 
                 # progreso 1s
                 now = time.perf_counter()
@@ -1987,23 +2098,99 @@ def detector_bench(
             elapsed = time.perf_counter() - start
             if elapsed <= 0:
                 elapsed = 1e-6
-            avg_fps_cap = total_frames / elapsed if grab_times else 0
-            # latencia
-            avg_lat = sum(latencies) / len(latencies) if latencies else 0
-            p95_lat = _percentile(latencies, 95) if latencies else 0
-            avg_grab = sum(grab_times) / len(grab_times) if grab_times else 0
-            p95_grab = _percentile(grab_times, 95) if grab_times else 0
-            avg_e2e = sum(e2e_times) / len(e2e_times) if e2e_times else 0
-            avg_det = sum(det_counts) / len(det_counts) if det_counts else 0
+
+            # Métricas con descarte de calentamiento 5s
+            WARMUP = 5.0
+            # Índices post-warmup
+            post_idx = [i for i, t in enumerate(timestamps) if t >= WARMUP]
+            if post_idx:
+                post_lat = [latencies[i] for i in post_idx]
+                post_grab = [grab_times[i] for i in post_idx]
+                post_e2e = [e2e_times[i] for i in post_idx]
+                post_frames = len(post_idx)
+                post_elapsed = elapsed - WARMUP
+                if post_elapsed <= 0:
+                    post_elapsed = elapsed
+                avg_fps_cap = post_frames / post_elapsed if post_elapsed > 0 else 0
+                avg_lat = sum(post_lat) / len(post_lat) if post_lat else 0
+                p95_lat = _percentile(post_lat, 95) if post_lat else 0
+                avg_grab = sum(post_grab) / len(post_grab) if post_grab else 0
+                p95_grab = _percentile(post_grab, 95) if post_grab else 0
+                avg_e2e = sum(post_e2e) / len(post_e2e) if post_e2e else 0
+                avg_det = sum(det_counts[i] for i in post_idx) / len(post_idx) if post_idx else 0
+            else:
+                # sin datos post-warmup (corrida corta), usar todo pero avisar
+                avg_fps_cap = total_frames / elapsed if grab_times else 0
+                avg_lat = sum(latencies) / len(latencies) if latencies else 0
+                p95_lat = _percentile(latencies, 95) if latencies else 0
+                avg_grab = sum(grab_times) / len(grab_times) if grab_times else 0
+                p95_grab = _percentile(grab_times, 95) if grab_times else 0
+                avg_e2e = sum(e2e_times) / len(e2e_times) if e2e_times else 0
+                avg_det = sum(det_counts) / len(det_counts) if det_counts else 0
             e2e_fps = 1000.0 / avg_e2e if avg_e2e > 0 else 0
 
             typer.echo("")
             typer.echo("--- Resultados detector-bench ---")
             typer.echo(f"Frames: {total_frames} en {elapsed:.2f}s")
-            typer.echo(f"FPS captura: {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms)")
-            typer.echo(f"Latencia inferencia: avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
-            typer.echo(f"FPS e2e (captura+inferencia): {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
-            typer.echo(f"Detecciones promedio por frame: {avg_det:.2f}")
+            if first_latency_ms is not None:
+                typer.echo(f"Latencia primer frame (calentamiento): {first_latency_ms:.2f}ms")
+            if post_idx:
+                typer.echo(f"FPS captura (sin calentamiento 5s): {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms)")
+                typer.echo(f"Latencia inferencia (sin calentamiento 5s): avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
+                typer.echo(f"FPS e2e sin calentamiento: {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
+                typer.echo(f"Detecciones promedio por frame (sin calentamiento): {avg_det:.2f}")
+            else:
+                typer.echo(f"FPS captura: {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms) [sin descarte calentamiento: corrida <5s]")
+                typer.echo(f"Latencia inferencia: avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
+                typer.echo(f"FPS e2e (captura+inferencia): {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
+                typer.echo(f"Detecciones promedio por frame: {avg_det:.2f}")
+
+            # Resumen detecciones (sobre todos los frames, incluyendo calentamiento para simplicidad)
+            cnt0 = sum(1 for c in det_counts if c == 0)
+            cnt1 = sum(1 for c in det_counts if c == 1)
+            cnt2 = sum(1 for c in det_counts if c == 2)
+            cnt3p = sum(1 for c in det_counts if c >= 3)
+            mean_conf = sum(confidences) / len(confidences) if confidences else 0.0
+            typer.echo("")
+            typer.echo("--- Resumen detecciones ---")
+            typer.echo(f"Frames con 0 detecciones: {cnt0}")
+            typer.echo(f"Frames con 1 deteccion: {cnt1}")
+            typer.echo(f"Frames con 2 detecciones: {cnt2}")
+            typer.echo(f"Frames con 3+ detecciones: {cnt3p}")
+            typer.echo(f"Confianza media: {mean_conf:.2f}")
+
+            if save_dir is not None:
+                # escribir resumen en archivo
+                summary_lines = [
+                    "--- Resultados detector-bench ---",
+                    f"Frames: {total_frames} en {elapsed:.2f}s",
+                ]
+                if first_latency_ms is not None:
+                    summary_lines.append(f"Latencia primer frame (calentamiento): {first_latency_ms:.2f}ms")
+                if post_idx:
+                    summary_lines.append(f"FPS captura (sin calentamiento 5s): {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms)")
+                    summary_lines.append(f"Latencia inferencia (sin calentamiento 5s): avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
+                    summary_lines.append(f"FPS e2e sin calentamiento: {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
+                    summary_lines.append(f"Detecciones promedio por frame (sin calentamiento): {avg_det:.2f}")
+                else:
+                    summary_lines.append(f"FPS captura: {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms) [sin descarte calentamiento: corrida <5s]")
+                    summary_lines.append(f"Latencia inferencia: avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
+                    summary_lines.append(f"FPS e2e (captura+inferencia): {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
+                    summary_lines.append(f"Detecciones promedio por frame: {avg_det:.2f}")
+                summary_lines.append("")
+                summary_lines.append("--- Resumen detecciones ---")
+                summary_lines.append(f"Frames con 0 detecciones: {cnt0}")
+                summary_lines.append(f"Frames con 1 deteccion: {cnt1}")
+                summary_lines.append(f"Frames con 2 detecciones: {cnt2}")
+                summary_lines.append(f"Frames con 3+ detecciones: {cnt3p}")
+                summary_lines.append(f"Confianza media: {mean_conf:.2f}")
+                summary_lines.append(f"Frames guardados con deteccion: {saved_det_count} /60")
+                summary_lines.append(f"Frames guardados sin deteccion: {saved_empty_count} /10")
+                try:
+                    (Path(save_dir) / "resumen.txt").write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
+                    typer.echo(f"Resumen guardado en: {Path(save_dir) / 'resumen.txt'}")
+                except Exception as exc:
+                    typer.secho(f"No se pudo escribir resumen.txt: {exc}", fg=typer.colors.RED, err=True)
 
             if save_last is not None and last_vis is not None:
                 try:
