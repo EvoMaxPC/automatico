@@ -106,6 +106,7 @@ def agent_calibrate(
     settle: float = typer.Option(0.4, "--settle", min=0.1, max=2.0, help="Segundos de espera tras mover el mouse."),
     output: Path | None = typer.Option(None, "--output", help="Ruta para calibration.json (por defecto runs/calibration.json)."),
     debug_dir: Path | None = typer.Option(None, "--debug-dir", help="Carpeta para frames de debug (por defecto runs/calibration_debug)."),
+    wait_focus: bool = typer.Option(False, "--wait-focus", help="Esperar hasta 60s a que CS2 tenga el foco y contar 3s."),
 ) -> None:
     """Mide counts por píxel con correlación de fase."""
     cfg = _load(config_path)
@@ -168,6 +169,8 @@ def agent_calibrate(
                     settle_s=settle,
                     output_path=output,
                     debug_dir=debug_dir,
+                    window_title=cfg.game.window_title,
+                    wait_focus=wait_focus,
                 )
                 typer.echo(f"Calibración exitosa: x={result.counts_per_px_x:.4f} y={result.counts_per_px_y:.4f}")
     except RuntimeError as exc:
