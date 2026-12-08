@@ -154,6 +154,23 @@ class AgentConfig(BaseModel):
     burst_pause_ms: int = Field(default=300, ge=0)
     latency_comp_ms: int = Field(default=150, ge=0)
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
+    # Calibración
+    calibration_region: list[float] = Field(
+        default=[0.25, 0.10, 0.75, 0.50],
+        description="Región estable para calibración [x0,y0,x1,y1] normalizada",
+    )
+    calibration_exclude_zones: list[list[float]] = Field(
+        default=[
+            [0.0, 0.0, 0.17, 0.30],
+            [0.35, 0.0, 0.65, 0.13],
+            [0.82, 0.0, 1.0, 0.20],
+            [0.55, 0.65, 1.0, 1.0],
+        ],
+        description="Zonas excluidas dentro de la región de calibración",
+    )
+    calibration_max_shift_px: int = Field(default=150, ge=1, description="Rango máximo de búsqueda de pico en px")
+    calibration_psr_thresh: float = Field(default=8.0, ge=0.0, description="Umbral PSR para pico confiable")
+    calibration_ratio_thresh: float = Field(default=2.0, ge=0.0, description="Umbral ratio pico/segundo pico")
 
     @field_validator("crosshair_xy", mode="after")
     @classmethod
@@ -164,7 +181,7 @@ class AgentConfig(BaseModel):
             raise ValueError("crosshair_xy no puede ser negativo")
         return v
 
-    @field_validator("ignore_zones", mode="after")
+    @field_validator("ignore_zones", "calibration_exclude_zones", mode="after")
     @classmethod
     def _check_zones(cls, v: list[list[float]]) -> list[list[float]]:
         for zone in v:
@@ -175,6 +192,18 @@ class AgentConfig(BaseModel):
                 raise ValueError("Zonas deben estar normalizadas 0..1")
             if x0 >= x1 or y0 >= y1:
                 raise ValueError("Zona inválida: x0<x1 y y0<y1")
+        return v
+
+    @field_validator("calibration_region", mode="after")
+    @classmethod
+    def _check_calib_region(cls, v: list[float]) -> list[float]:
+        if len(v) != 4:
+            raise ValueError("calibration_region debe ser [x0,y0,x1,y1]")
+        x0, y0, x1, y1 = v
+        if not (0 <= x0 <= 1 and 0 <= x1 <= 1 and 0 <= y0 <= 1 and 0 <= y1 <= 1):
+            raise ValueError("Región debe estar normalizada 0..1")
+        if x0 >= x1 or y0 >= y1:
+            raise ValueError("Región inválida: x0<x1 y y0<y1")
         return v
 
 

@@ -71,3 +71,12 @@ agent:
     back_duration_s: 0.5
     stuck_turn_counts_min: 400
     stuck_turn_counts_max: 800
+  calibration_region: [0.25, 0.10, 0.75, 0.50]
+  calibration_exclude_zones:
+    - [0.0, 0.0, 0.17, 0.30]
+    - [0.35, 0.0, 0.65, 0.13]
+    - [0.82, 0.0, 1.0, 0.20]
+    - [0.55, 0.65, 1.0, 1.0]
+  calibration_max_shift_px: 150
+  calibration_psr_thresh: 8.0
+  calibration_ratio_thresh: 2.0
