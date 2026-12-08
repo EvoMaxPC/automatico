@@ -69,6 +69,9 @@ class Policy:
         # para atasco maniobra
         self.stuck_maneuver_until: float | None = None
         self.stuck_turn_counts: int = 0
+        # ACQUIRE timeout/cooldown
+        self.ignored_unconfirmed: dict[int, float] = {}
+        self.acquire_timeouts: int = 0
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -102,6 +105,13 @@ class Policy:
         diff_history: list[float] | None = None,
     ) -> Action:
         now = self.clock()
+        # limpiar cooldowns expirados
+        try:
+            self.ignored_unconfirmed = {tid: exp for tid, exp in self.ignored_unconfirmed.items() if exp > now}
+        except Exception:
+            self.ignored_unconfirmed = {}
+        # filtrar pistas ignoradas por timeout
+        filtered_unconfirmed = [t for t in unconfirmed_tracks if t.id not in self.ignored_unconfirmed]
         # latencia comp: si last_move_t y frame_t < last_move_t + latency, bloquear aim
         latency_block = False
         if self.last_move_t is not None:
@@ -182,12 +192,28 @@ class Policy:
                 target_id=target.id,
             )
 
-        # ACQUIRE: hay pista no confirmada
-        if unconfirmed_tracks:
-            self._transition(StateName.ACQUIRE)
-            # frenar forward, quieto
-            self.last_target = unconfirmed_tracks[0] if unconfirmed_tracks else None
-            return Action(state=self.state.value, target_id=self.last_target.id if self.last_target else None)
+        # ACQUIRE con timeout y cooldown (evita quedarse 27s en pista fija)
+        if filtered_unconfirmed:
+            if self.state == StateName.ACQUIRE:
+                elapsed = now - self.state_enter_t
+                if elapsed > self.cfg.acquire_timeout_s:
+                    # timeout: volver a PATROL e ignorar pista no confirmada
+                    self.acquire_timeouts += 1
+                    try:
+                        expire = now + self.cfg.acquire_cooldown_s
+                        for t in filtered_unconfirmed:
+                            self.ignored_unconfirmed[t.id] = expire
+                    except Exception:
+                        pass
+                    self._transition(StateName.PATROL)
+                    # caer a lógica PATROL, no retornar ACQUIRE
+                else:
+                    self.last_target = filtered_unconfirmed[0]
+                    return Action(state=self.state.value, target_id=self.last_target.id)
+            else:
+                self._transition(StateName.ACQUIRE)
+                self.last_target = filtered_unconfirmed[0]
+                return Action(state=self.state.value, target_id=self.last_target.id)
 
         # Si veníamos de ENGAGE y perdimos target -> SEARCH
         if self.state == StateName.ENGAGE and target is None and self.last_target is not None:
