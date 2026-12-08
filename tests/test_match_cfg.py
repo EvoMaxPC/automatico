@@ -126,11 +126,11 @@ def test_write_match_cfgs_creates_files(tmp_path: Path) -> None:
     assert match.name == "cs2bot_match.cfg"
     assert pre.exists()
     assert match.exists()
-    assert pre.read_text().strip() != ""
-    assert match.read_text().strip() != ""
+    assert pre.read_text(encoding="utf-8").strip() != ""
+    assert match.read_text(encoding="utf-8").strip() != ""
     # Contenido debe ser igual a render
-    assert pre.read_text() == render_pre_cfg(s)
-    assert match.read_text() == render_match_cfg(s)
+    assert pre.read_text(encoding="utf-8") == render_pre_cfg(s)
+    assert match.read_text(encoding="utf-8") == render_match_cfg(s)
 
 
 def test_write_default_uses_runs_match() -> None:
@@ -214,8 +214,9 @@ def test_cli_match_cfg_creates_files(tmp_path: Path) -> None:
     assert "-insecure" in result.output
 
 
-def test_cli_steamapps_rejected() -> None:
-    result = runner.invoke(app, ["match-cfg", "--out-dir", "/tmp/steamapps/test"])
+def test_cli_steamapps_rejected(tmp_path: Path) -> None:
+    bad = tmp_path / "steamapps" / "test"
+    result = runner.invoke(app, ["match-cfg", "--out-dir", str(bad)])
     assert result.exit_code != 0
     assert "steamapps" in result.output.lower()
 
@@ -227,10 +228,11 @@ def test_cli_launch_options() -> None:
     assert "-console" in result.output
 
 
-def test_cli_overrides_and_none_ignored() -> None:
+def test_cli_overrides_and_none_ignored(tmp_path: Path) -> None:
     # Probar que --bots y --map se aplican
-    result = runner.invoke(app, ["match-cfg", "--preset", "dm", "--map", "de_mirage", "--bots", "5", "--out-dir", "/tmp/m_cli"])
+    out = tmp_path / "m_cli"
+    result = runner.invoke(app, ["match-cfg", "--preset", "dm", "--map", "de_mirage", "--bots", "5", "--out-dir", str(out)])
     assert result.exit_code == 0
-    content = Path("/tmp/m_cli/cs2bot_match.cfg").read_text()
+    content = (out / "cs2bot_match.cfg").read_text(encoding="utf-8")
     assert "bot_quota 5" in content
     assert "de_mirage" in result.output

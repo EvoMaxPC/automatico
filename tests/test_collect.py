@@ -106,7 +106,7 @@ def test_collect_respects_dedup_and_limits(tmp_path):
     # meta
     meta = out / "meta.jsonl"
     assert meta.exists()
-    lines = meta.read_text().strip().splitlines()
+    lines = meta.read_text(encoding="utf-8").strip().splitlines()
     assert len(lines) == 2
     for line in lines:
         entry = json.loads(line)

@@ -116,7 +116,7 @@ def collect_loop(
     # Para gsi warning tracking
     gsi_start = start_time
 
-    with open(meta_path, "w", encoding="utf-8") as meta_file:
+    with open(meta_path, "w", encoding="utf-8", newline="\n") as meta_file:
         while True:
             now = clock()
             elapsed = now - start_time

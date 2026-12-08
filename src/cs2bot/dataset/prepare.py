@@ -138,7 +138,7 @@ def prepare_dataset(
         "nc": len(CLASS_NAMES),
     }
     # Usar yaml safe_dump
-    with open(out / "dataset.yaml", "w", encoding="utf-8") as f:
+    with open(out / "dataset.yaml", "w", encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(yaml_content, f, sort_keys=False, allow_unicode=True)
 
     return {

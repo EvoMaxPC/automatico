@@ -56,7 +56,7 @@ def test_cli_dataset_stats_validation_error(tmp_path):
     p = tmp_path / "sess"
     p.mkdir()
     cv2.imwrite(str(p / "a.jpg"), img)
-    (p / "a.txt").write_text("0 1.5 0.5 0.2 0.2\n")
+    (p / "a.txt").write_text("0 1.5 0.5 0.2 0.2\n", encoding="utf-8")
     result = runner.invoke(app, ["dataset-stats", "--src", str(tmp_path)])
     assert result.exit_code == 1
     assert "a.txt" in result.output or "1:" in result.output

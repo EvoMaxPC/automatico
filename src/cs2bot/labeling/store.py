@@ -48,7 +48,7 @@ def save_boxes(image_path: Path | str, boxes: list[Box]) -> None:
     lp.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_path = tempfile.mkstemp(dir=str(lp.parent))
     try:
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
         # En Windows, replace es atómico si existe
         Path(tmp_path).replace(lp)

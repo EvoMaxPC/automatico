@@ -75,7 +75,7 @@ def test_store_empty_and_reviewed(tmp_path):
     assert rev == 1
     assert nboxes == 1
     # atómica: contenido existe
-    assert lp.read_text().strip().startswith("0 ")
+    assert lp.read_text(encoding="utf-8").strip().startswith("0 ")
 
 def test_store_list_sorted_non_recursive(tmp_path):
     # crear dos imágenes y una en subdir (no debe listarse si list_images no recursivo)

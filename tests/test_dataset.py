@@ -16,7 +16,7 @@ def make_fake_session(dir_path: Path, n=10, boxes_per_image=1):
         txt = ""
         for _ in range(boxes_per_image):
             txt += "0 0.5 0.5 0.2 0.2\n"
-        (dir_path / f"frame_{i:06d}.txt").write_text(txt)
+        (dir_path / f"frame_{i:06d}.txt").write_text(txt, encoding="utf-8")
 
 def test_scan_dataset_recursive(tmp_path):
     # crear src con subdirs
@@ -54,7 +54,7 @@ def test_dataset_prepare_split_blocks(tmp_path):
     # dataset.yaml
     assert (out / "dataset.yaml").exists()
     import yaml
-    y = yaml.safe_load((out / "dataset.yaml").read_text())
+    y = yaml.safe_load((out / "dataset.yaml").read_text(encoding="utf-8"))
     assert y["train"] == "images/train"
     assert y["val"] == "images/val"
     assert y["nc"] == 2
@@ -86,7 +86,7 @@ def test_dataset_prepare_reject_validation(tmp_path):
     sess.mkdir(parents=True, exist_ok=True)
     img = np.zeros((10,10,3), dtype=np.uint8)
     cv2.imwrite(str(sess / "a.jpg"), img)
-    (sess / "a.txt").write_text("0 1.5 0.5 0.2 0.2\n")  # fuera 0..1
+    (sess / "a.txt").write_text("0 1.5 0.5 0.2 0.2\n", encoding="utf-8")  # fuera 0..1
     out = tmp_path / "out_bad"
     result = prepare_dataset(src, out, dry_run=False)
     assert result.get("errors")
@@ -97,7 +97,7 @@ def test_dataset_prepare_reject_out_not_empty(tmp_path):
     make_fake_session(src / "sess", n=5, boxes_per_image=1)
     out = tmp_path / "out3"
     out.mkdir(parents=True, exist_ok=True)
-    (out / "existing.txt").write_text("hola")
+    (out / "existing.txt").write_text("hola", encoding="utf-8")
     with pytest.raises(FileExistsError):
         prepare_dataset(src, out, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=False)
     # con force sí

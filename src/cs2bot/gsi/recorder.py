@@ -23,7 +23,7 @@ class StateRecorder:
         self.run_dir = Path(output_dir) / stamp
         self.run_dir.mkdir(parents=True, exist_ok=True)
         self.path = self.run_dir / "gsi.jsonl"
-        self._file = self.path.open("w", encoding="utf-8")
+        self._file = self.path.open("w", encoding="utf-8", newline="\n")
 
     def record(self, state: GameState) -> None:
         """Escribe un estado como una línea JSON (sin ``auth``) y hace flush."""

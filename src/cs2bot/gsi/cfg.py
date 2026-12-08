@@ -65,5 +65,6 @@ def write_gsi_cfg(config: AppConfig, output_dir: Path | None = None) -> Path:
 
     target.mkdir(parents=True, exist_ok=True)
     cfg_path = target / GSI_CFG_FILENAME
-    cfg_path.write_text(render_gsi_cfg(config), encoding="utf-8")
+    # Escribir con \\n puro (ASCII) para evitar CRLF en Windows
+    cfg_path.write_bytes(render_gsi_cfg(config).encode("utf-8"))
     return cfg_path

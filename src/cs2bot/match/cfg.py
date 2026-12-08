@@ -104,8 +104,9 @@ def write_match_cfgs(
     pre_path = target / PRE_CFG_FILENAME
     match_path = target / MATCH_CFG_FILENAME
 
-    pre_path.write_text(render_pre_cfg(settings), encoding="utf-8")
-    match_path.write_text(render_match_cfg(settings), encoding="utf-8")
+    # Usar write_bytes con utf-8 y \\n para evitar CRLF en Windows
+    pre_path.write_bytes(render_pre_cfg(settings).encode("utf-8"))
+    match_path.write_bytes(render_match_cfg(settings).encode("utf-8"))
 
     return pre_path, match_path
 

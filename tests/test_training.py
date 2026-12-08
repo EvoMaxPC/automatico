@@ -46,7 +46,7 @@ def test_preflight_valid(tmp_path):
         for i in range(60):
             img = np.zeros((640, 640, 3), dtype=np.uint8)
             cv2.imwrite(str(sess / f"frame_{i:06d}.jpg"), img)
-            (sess / f"frame_{i:06d}.txt").write_text("0 0.5 0.5 0.2 0.2\n" if i % 2 == 0 else "1 0.5 0.5 0.2 0.2\n")
+            (sess / f"frame_{i:06d}.txt").write_text("0 0.5 0.5 0.2 0.2\n" if i % 2 == 0 else "1 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     out = tmp_path / "out"
     res = prepare_dataset(src, out, val_fraction=0.2, block_size=20, seed=0)
     assert res["created"]
@@ -67,14 +67,14 @@ def test_preflight_missing_yaml(tmp_path):
 
 def test_preflight_missing_keys(tmp_path):
     p = tmp_path / "bad.yaml"
-    p.write_text("path: /tmp\n")
+    p.write_text("path: /tmp\n", encoding="utf-8")
     msgs = preflight_dataset(p)
     assert any("falta clave" in m for m in msgs)
 
 
 def test_preflight_missing_folder(tmp_path):
     p = tmp_path / "ds.yaml"
-    p.write_text(yaml.safe_dump({"path": str(tmp_path), "train": "images/train", "val": "images/val", "names": {0: "ct", 1: "t"}}))
+    p.write_text(yaml.safe_dump({"path": str(tmp_path), "train": "images/train", "val": "images/val", "names": {0: "ct", 1: "t"}}), encoding="utf-8")
     msgs = preflight_dataset(p)
     assert any("no existe carpeta" in m for m in msgs)
 
@@ -85,7 +85,7 @@ def test_preflight_image_without_label(tmp_path):
     sess.mkdir(parents=True, exist_ok=True)
     img = np.zeros((10, 10, 3), dtype=np.uint8)
     cv2.imwrite(str(sess / "a.jpg"), img)
-    (sess / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    (sess / "a.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     # crear dataset manualmente sin usar prepare para tener caso de imagen sin label
     # Haremos dataset out con imagen sin label
     out = tmp_path / "out2"
@@ -98,9 +98,9 @@ def test_preflight_image_without_label(tmp_path):
     # no crear label
     # crear val con una imagen válida
     cv2.imwrite(str(out / "images" / "val" / "b.jpg"), img)
-    (out / "labels" / "val" / "b.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    (out / "labels" / "val" / "b.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     yaml_path = out / "dataset.yaml"
-    yaml_path.write_text(yaml.safe_dump({"path": str(out), "train": "images/train", "val": "images/val", "names": {0: "ct", 1: "t"}, "nc": 2}))
+    yaml_path.write_text(yaml.safe_dump({"path": str(out), "train": "images/train", "val": "images/val", "names": {0: "ct", 1: "t"}, "nc": 2}), encoding="utf-8")
     msgs = preflight_dataset(yaml_path)
     assert any("no tiene label" in m for m in msgs)
 
@@ -112,14 +112,14 @@ def test_preflight_names_distinct(tmp_path):
     for i in range(2):
         img = np.zeros((10, 10, 3), dtype=np.uint8)
         cv2.imwrite(str(sess / f"f{i}.jpg"), img)
-        (sess / f"f{i}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+        (sess / f"f{i}.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     out = tmp_path / "out3"
     prepare_dataset(src, out, val_fraction=0.5, block_size=1, seed=0)
     # modificar yaml names
     yaml_path = out / "dataset.yaml"
-    data = yaml.safe_load(yaml_path.read_text())
+    data = yaml.safe_load(yaml_path.read_text(encoding="utf-8"))
     data["names"] = {0: "ct", 1: "x"}
-    yaml_path.write_text(yaml.safe_dump(data))
+    yaml_path.write_text(yaml.safe_dump(data), encoding="utf-8")
     msgs = preflight_dataset(yaml_path)
     assert any("no coincide" in m for m in msgs)
 
@@ -131,7 +131,7 @@ def test_preflight_warnings_pocas_imagenes(tmp_path):
     for i in range(10):
         img = np.zeros((10, 10, 3), dtype=np.uint8)
         cv2.imwrite(str(sess / f"f{i}.jpg"), img)
-        (sess / f"f{i}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+        (sess / f"f{i}.txt").write_text("0 0.5 0.5 0.2 0.2\n", encoding="utf-8")
     out = tmp_path / "out4"
     prepare_dataset(src, out, val_fraction=0.2, block_size=5, seed=0)
     yaml_path = out / "dataset.yaml"

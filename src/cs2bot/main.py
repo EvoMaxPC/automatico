@@ -1046,7 +1046,7 @@ def collect_frames(
     meta_path = target_dir / "meta.jsonl"
     # Abrir meta
     try:
-        meta_file = open(meta_path, "w", encoding="utf-8")
+        meta_file = open(meta_path, "w", encoding="utf-8", newline="\n")
     except OSError as exc:
         typer.secho(f"No se pudo crear meta.jsonl: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
@@ -1657,7 +1657,7 @@ def detector_predict(
     summary_path = out / "predictions.jsonl"
     import json
 
-    with open(summary_path, "w", encoding="utf-8") as out_json:
+    with open(summary_path, "w", encoding="utf-8", newline="\n") as out_json:
         for img_path in images:
             img = cv2.imread(str(img_path))
             if img is None:

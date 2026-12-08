@@ -91,7 +91,7 @@ def test_detector_train_invalid_dataset(tmp_path, monkeypatch):
 
     # crear yaml inválido (sin train)
     bad_yaml = tmp_path / "bad.yaml"
-    bad_yaml.write_text(yaml.safe_dump({"path": str(tmp_path), "train": "nope", "val": "nope2", "names": {0: "ct", 1: "t"}}))
+    bad_yaml.write_text(yaml.safe_dump({"path": str(tmp_path), "train": "nope", "val": "nope2", "names": {0: "ct", 1: "t"}}), encoding="utf-8")
     result = runner.invoke(app, ["detector-train", "--data", str(bad_yaml), "--yes"])
     assert result.exit_code == 1
     assert "Errores" in result.output or "error" in result.output.lower()
@@ -108,7 +108,7 @@ def test_detector_predict_validation(tmp_path, monkeypatch):
 
     # crear dummy weights vacío
     w = tmp_path / "best.pt"
-    w.write_text("dummy")
+    w.write_text("dummy", encoding="utf-8")
     # sin imagen/dir debe fallar
     result = runner.invoke(app, ["detector-predict", "--weights", str(w)])
     assert result.exit_code == 1
