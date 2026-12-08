@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import logging
 import sys
 import threading
@@ -15,16 +16,24 @@ from cs2bot.control.keys import resolve_vk
 logger = logging.getLogger(__name__)
 
 
+def _get_user32_emergency():
+    user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    try:
+        user32.GetAsyncKeyState.argtypes = (ctypes.c_int,)
+        user32.GetAsyncKeyState.restype = ctypes.c_short
+    except Exception:
+        pass
+    return user32
+
+
 def _default_is_pressed(vk_code: int) -> Callable[[], bool]:
     """Crea la función de polling por defecto con GetAsyncKeyState."""
 
     def _check() -> bool:
         if sys.platform != "win32":
             raise InputError("La tecla de emergencia real solo está soportada en Windows")
-        import ctypes
-
-        # GetAsyncKeyState devuelve short; bit alto indica presionado
-        state = ctypes.windll.user32.GetAsyncKeyState(vk_code)  # type: ignore[attr-defined]
+        user32 = _get_user32_emergency()
+        state = user32.GetAsyncKeyState(vk_code)
         return bool(state & 0x8000)
 
     return _check
@@ -76,10 +85,6 @@ class EmergencyStop:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 return
-            # Probar is_pressed al menos una vez para detectar entorno no-Windows
-            # sin hilo; pero no queremos fallar si simplemente no está presionado.
-            # Solo validamos que la función sea llamable; el error real surgirá en el hilo.
-            # En no-Windows con default, lanzará InputError al primer check.
             self._stop_requested = False
             self._thread = threading.Thread(
                 target=self._poll_loop, name="cs2bot-emergency", daemon=True
@@ -93,7 +98,6 @@ class EmergencyStop:
         if thread is None:
             return
         self._stop_requested = True
-        # No setear el evento: stop no debe simular trigger
         if thread.is_alive():
             thread.join(timeout=1.0)
         with self._lock:
@@ -111,7 +115,6 @@ class EmergencyStop:
                 try:
                     pressed = self._is_pressed()
                 except InputError:
-                    # En no-Windows con default, propagar como error visible
                     logger.error("EmergencyStop no soportado en esta plataforma")
                     break
                 except Exception as exc:
@@ -120,7 +123,6 @@ class EmergencyStop:
 
                 if pressed:
                     self._event.set()
-                    # Ejecutar callbacks
                     with self._lock:
                         cbs = list(self._callbacks)
                     for cb in cbs:
@@ -132,7 +134,6 @@ class EmergencyStop:
 
                 time.sleep(self._poll_interval)
         finally:
-            # Hilo termina solo
             pass
 
     def __enter__(self) -> EmergencyStop:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ctypes
 import sys
 from typing import Protocol
 
@@ -25,6 +26,70 @@ MOUSEEVENTF_MIDDLEUP = 0x0040
 
 # Scancodes que requieren EXTENDEDKEY (flechas)
 EXTENDED_SCANCODES = {0x48, 0x50, 0x4B, 0x4D}
+
+# Tipos Windows correctos sin depender de wintypes.ULONG_PTR inexistente
+ULONG_PTR = ctypes.c_size_t
+DWORD = ctypes.c_uint32
+WORD = ctypes.c_uint16
+LONG = ctypes.c_long
+
+# Estructuras Windows definidas a nivel de módulo para poder construirlas en Linux
+class MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", LONG),
+        ("dy", LONG),
+        ("mouseData", DWORD),
+        ("dwFlags", DWORD),
+        ("time", DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", WORD),
+        ("wScan", WORD),
+        ("dwFlags", DWORD),
+        ("time", DWORD),
+        ("dwExtraInfo", ULONG_PTR),
+    ]
+
+
+class HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", DWORD),
+        ("wParamL", WORD),
+        ("wParamH", WORD),
+    ]
+
+
+class INPUT_UNION(ctypes.Union):
+    _fields_ = [
+        ("mi", MOUSEINPUT),
+        ("ki", KEYBDINPUT),
+        ("hi", HARDWAREINPUT),
+    ]
+
+
+class INPUT(ctypes.Structure):
+    _anonymous_ = ("u",)
+    _fields_ = [
+        ("type", DWORD),
+        ("u", INPUT_UNION),
+    ]
+
+
+def _get_user32():
+    """Obtiene user32 con argtypes declarados (lazy, solo Windows)."""
+    # Usar instancia propia, no ctypes.windll compartido
+    user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    # SendInput
+    try:
+        user32.SendInput.argtypes = (ctypes.c_uint, ctypes.POINTER(INPUT), ctypes.c_int)
+        user32.SendInput.restype = ctypes.c_uint
+    except Exception:
+        pass
+    return user32
 
 
 class InputBackend(Protocol):
@@ -67,152 +132,62 @@ class FakeBackend:
 class WindowsInputBackend:
     """Backend real con SendInput (solo Windows)."""
 
-    def __init__(self) -> None:
-        """Valida plataforma y prepara ctypes de forma perezosa."""
-        if sys.platform != "win32":
-            raise InputError("El control de entrada real solo está soportado en Windows")
-        # Verificamos que las structs tengan el tamaño esperado en 64 bits.
-        # Los imports de ctypes.windll se hacen solo acá para no romper Linux.
-        try:
-            import ctypes  # noqa: F401
+    def __init__(self, user32=None) -> None:
+        """Valida plataforma y prepara ctypes de forma perezosa.
 
-            # Pre-chequeo ligero: intentar cargar user32
-            ctypes.windll.user32  # type: ignore[attr-defined]
-        except Exception as exc:
-            raise InputError(f"No se pudo inicializar el backend de Windows: {exc}") from exc
+        Args:
+            user32: instancia inyectada para tests (dependency injection).
+        """
+        if sys.platform != "win32" and user32 is None:
+            raise InputError("El control de entrada real solo está soportado en Windows")
+        self._user32 = user32
+        # Verificamos tamaños esperados según arquitectura
+        # No necesitamos cargar user32 aquí si se inyecta
+
+    def _get_user32(self):
+        if self._user32 is not None:
+            return self._user32
+        return _get_user32()
 
     def _send_input(self, inputs):  # type: ignore[no-untyped-def]
         """Envía uno o más INPUT y verifica el retorno."""
-        import ctypes
-
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]
-
+        user32 = self._get_user32()
         n = len(inputs)
-        # INPUT es un array de la struct; ctypes lo maneja
-        sent = user32.SendInput(n, inputs, ctypes.sizeof(inputs[0]))
+        sent = user32.SendInput(n, inputs, ctypes.sizeof(INPUT))
         if sent != n:
-            err = kernel32.GetLastError()
+            err = ctypes.get_last_error()
             raise InputError(f"SendInput falló (ret={sent}, err={err})")
 
     def _make_keyboard_input(self, scancode: int, key_up: bool = False):  # type: ignore[no-untyped-def]
         """Crea un INPUT de teclado."""
-        import ctypes
-        from ctypes import wintypes
-
-        # Definiciones locales para no contaminar el módulo en Linux
-        class MOUSEINPUT(ctypes.Structure):
-            _fields_ = [
-                ("dx", ctypes.c_long),
-                ("dy", ctypes.c_long),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", wintypes.ULONG_PTR),
-            ]
-
-        class KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", wintypes.WORD),
-                ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", wintypes.ULONG_PTR),
-            ]
-
-        class HARDWAREINPUT(ctypes.Structure):
-            _fields_ = [
-                ("uMsg", wintypes.DWORD),
-                ("wParamL", wintypes.WORD),
-                ("wParamH", wintypes.WORD),
-            ]
-
-        class INPUT_UNION(ctypes.Union):
-            _fields_ = [
-                ("ki", KEYBDINPUT),
-                ("mi", MOUSEINPUT),
-                ("hi", HARDWAREINPUT),
-            ]
-
-        class INPUT(ctypes.Structure):
-            _anonymous_ = ("union",)
-            _fields_ = [
-                ("type", wintypes.DWORD),
-                ("union", INPUT_UNION),
-            ]
-
         flags = KEYEVENTF_SCANCODE
         if scancode in EXTENDED_SCANCODES:
             flags |= KEYEVENTF_EXTENDEDKEY
         if key_up:
             flags |= KEYEVENTF_KEYUP
-
         ki = KEYBDINPUT(wVk=0, wScan=scancode, dwFlags=flags, time=0, dwExtraInfo=0)
-        inp = INPUT(type=INPUT_KEYBOARD, union=INPUT_UNION(ki=ki))
+        inp = INPUT(type=INPUT_KEYBOARD, u=INPUT_UNION(ki=ki))
         return inp
 
     def _make_mouse_input(self, dx: int = 0, dy: int = 0, flags: int = 0):  # type: ignore[no-untyped-def]
         """Crea un INPUT de mouse."""
-        import ctypes
-        from ctypes import wintypes
-
-        class MOUSEINPUT(ctypes.Structure):
-            _fields_ = [
-                ("dx", ctypes.c_long),
-                ("dy", ctypes.c_long),
-                ("mouseData", wintypes.DWORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", wintypes.ULONG_PTR),
-            ]
-
-        class KEYBDINPUT(ctypes.Structure):
-            _fields_ = [
-                ("wVk", wintypes.WORD),
-                ("wScan", wintypes.WORD),
-                ("dwFlags", wintypes.DWORD),
-                ("time", wintypes.DWORD),
-                ("dwExtraInfo", wintypes.ULONG_PTR),
-            ]
-
-        class HARDWAREINPUT(ctypes.Structure):
-            _fields_ = [
-                ("uMsg", wintypes.DWORD),
-                ("wParamL", wintypes.WORD),
-                ("wParamH", wintypes.WORD),
-            ]
-
-        class INPUT_UNION(ctypes.Union):
-            _fields_ = [
-                ("ki", KEYBDINPUT),
-                ("mi", MOUSEINPUT),
-                ("hi", HARDWAREINPUT),
-            ]
-
-        class INPUT(ctypes.Structure):
-            _anonymous_ = ("union",)
-            _fields_ = [
-                ("type", wintypes.DWORD),
-                ("union", INPUT_UNION),
-            ]
-
         mi = MOUSEINPUT(dx=dx, dy=dy, mouseData=0, dwFlags=flags, time=0, dwExtraInfo=0)
-        inp = INPUT(type=INPUT_MOUSE, union=INPUT_UNION(mi=mi))
+        inp = INPUT(type=INPUT_MOUSE, u=INPUT_UNION(mi=mi))
         return inp
 
     def key_down(self, scancode: int) -> None:
         inp = self._make_keyboard_input(scancode, key_up=False)
-        arr = (type(inp) * 1)(inp)
+        arr = (INPUT * 1)(inp)
         self._send_input(arr)
 
     def key_up(self, scancode: int) -> None:
         inp = self._make_keyboard_input(scancode, key_up=True)
-        arr = (type(inp) * 1)(inp)
+        arr = (INPUT * 1)(inp)
         self._send_input(arr)
 
     def mouse_move_rel(self, dx: int, dy: int) -> None:
         inp = self._make_mouse_input(dx=dx, dy=dy, flags=MOUSEEVENTF_MOVE)
-        arr = (type(inp) * 1)(inp)
+        arr = (INPUT * 1)(inp)
         self._send_input(arr)
 
     def mouse_button(self, button: str, down: bool) -> None:
@@ -225,5 +200,5 @@ class WindowsInputBackend:
         else:
             raise InputError(f"Botón desconocido '{button}'")
         inp = self._make_mouse_input(flags=flag)
-        arr = (type(inp) * 1)(inp)
+        arr = (INPUT * 1)(inp)
         self._send_input(arr)

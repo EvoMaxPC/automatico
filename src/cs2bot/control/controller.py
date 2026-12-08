@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import atexit
+import ctypes
 import logging
 import sys
 import time
@@ -21,16 +22,27 @@ logger = logging.getLogger(__name__)
 MAX_MOUSE_STEP = 200
 
 
+def _get_user32_focus():
+    user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore[attr-defined]
+    try:
+        user32.GetForegroundWindow.argtypes = ()
+        user32.GetForegroundWindow.restype = ctypes.c_void_p
+        user32.GetWindowTextLengthW.argtypes = (ctypes.c_void_p,)
+        user32.GetWindowTextLengthW.restype = ctypes.c_int
+        user32.GetWindowTextW.argtypes = (ctypes.c_void_p, ctypes.c_wchar_p, ctypes.c_int)
+        user32.GetWindowTextW.restype = ctypes.c_int
+    except Exception:
+        pass
+    return user32
+
+
 def _default_focus_check(window_title: str) -> Callable[[], bool]:
     """Crea la función que verifica si la ventana con título está enfocada."""
 
     def _check() -> bool:
         if sys.platform != "win32":
             raise InputError("El chequeo de foco solo está soportado en Windows")
-        import ctypes
-        from ctypes import wintypes
-
-        user32 = ctypes.windll.user32  # type: ignore[attr-defined]
+        user32 = _get_user32_focus()
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
             return False
@@ -80,13 +92,11 @@ class Controller:
         self._pressed_buttons: set[str] = set()
         self._pressed_names: dict[int, str] = {}
 
-        # Registrar callback para soltar todo al dispararse la emergencia
         try:
             self._emergency.add_callback(self.release_all)
         except Exception:
             pass
 
-        # atexit para soltar todo al salir
         try:
             atexit.register(self.release_all)
         except Exception:
@@ -95,7 +105,6 @@ class Controller:
     def _check_emergency(self) -> None:
         """Lanza si la emergencia está disparada."""
         if self._emergency.triggered:
-            # release_all ya fue llamado por callback, pero lo aseguramos
             try:
                 self.release_all()
             except Exception:
@@ -131,10 +140,8 @@ class Controller:
         """Espera interrumpible por emergencia."""
         if seconds <= 0:
             return
-        # Usar emergency.wait para ser interrumpible
         if self._emergency is not None:
             self._emergency.wait(timeout=seconds)
-            # Al despertar, verificar si fue por emergencia
             if self._emergency.triggered:
                 try:
                     self.release_all()
@@ -160,7 +167,6 @@ class Controller:
         """Suelta una tecla."""
         self._before_action()
         sc = resolve_scancode(name)
-        # Siempre intentar soltar, incluso si no estaba trackeada
         try:
             self._backend.key_up(sc)
         finally:
@@ -173,7 +179,6 @@ class Controller:
         try:
             self._wait_interruptible(duration)
         finally:
-            # Debe soltar incluso si hubo emergencia durante la espera
             sc = resolve_scancode(name)
             try:
                 self._backend.key_up(sc)
@@ -181,7 +186,6 @@ class Controller:
                 pass
             self._pressed_keys.discard(sc)
             self._pressed_names.pop(sc, None)
-            # Si emergencia se disparó durante el wait, propagar
             if self._emergency.triggered:
                 raise EmergencyStopError(f"Emergencia activada ({self._emergency.key_name})")
 
@@ -206,7 +210,6 @@ class Controller:
         self._before_action()
         ix = int(round(dx))
         iy = int(round(dy))
-        # clamp por llamada
         ix = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, ix))
         iy = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, iy))
         if ix == 0 and iy == 0:
@@ -247,7 +250,6 @@ class Controller:
 
     def release_all(self) -> None:
         """Suelta todas las teclas y botones (nunca lanza)."""
-        # Copiar para iterar seguro
         keys = list(self._pressed_keys)
         buttons = list(self._pressed_buttons)
         for sc in keys:
@@ -307,10 +309,8 @@ def build_controller(
     window_title = config.game.window_title
 
     if dry_run:
-        # En dry_run no usar el polling real de Windows (fallaría en Linux)
         emergency = EmergencyStop(emergency_key, is_pressed=lambda: False)
         backend: InputBackend = FakeBackend()
-        # En dry_run desactivar chequeo de foco
         controller = Controller(
             backend=backend,
             emergency=emergency,
@@ -321,7 +321,6 @@ def build_controller(
         return controller
 
     emergency = EmergencyStop(emergency_key)
-    # Real: intentar backend de Windows
     backend = WindowsInputBackend()
     controller = Controller(
         backend=backend,
