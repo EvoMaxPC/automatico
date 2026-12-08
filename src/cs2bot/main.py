@@ -628,8 +628,42 @@ def input_test(
         "--allow-any-window",
         help="Permitir cualquier ventana enfocada (solo para probar en Bloc de notas).",
     ),
+    mouse_px: int = typer.Option(
+        60,
+        "--mouse-px",
+        min=1,
+        max=1500,
+        help="Distancia del movimiento de mouse en los pasos 2 y 3 (1..1500).",
+    ),
+    hold: float = typer.Option(
+        0.3,
+        "--hold",
+        min=0.05,
+        max=3.0,
+        help="Duracion de las teclas mantenidas (w y ctrl) en segundos (0.05..3.0).",
+    ),
+    only: str = typer.Option(
+        "all",
+        "--only",
+        help="Ejecuta solo ese paso: all, walk, mouse, jump, crouch, click.",
+        case_sensitive=False,
+    ),
+    mouse_return: bool = typer.Option(
+        True,
+        "--mouse-return/--no-mouse-return",
+        help="Si --no-mouse-return, el paso de volver a la izquierda no se ejecuta.",
+    ),
 ) -> None:
     """Secuencia corta de entrada para validar el controlador."""
+    # Validacion de --only con salida clara y exit code 2
+    valid_only = {"all", "walk", "mouse", "jump", "crouch", "click"}
+    if only.lower() not in valid_only:
+        typer.secho(
+            f"Valor invalido para --only: '{only}'. Validos: {', '.join(sorted(valid_only))}",
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=2)
     cfg = _load(config_path)
 
     try:
@@ -681,35 +715,45 @@ def input_test(
     if dry_run:
         typer.echo("Modo dry-run: no se enviará entrada real.")
 
+    only_norm = only.lower()
+
+    def _move_total(ctrl, total_px: int):  # type: ignore[no-untyped-def]
+        from cs2bot.control.controller import MAX_MOUSE_STEP
+
+        remaining = total_px
+        while remaining != 0:
+            step = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, remaining))
+            ctrl.mouse_move(step, 0)
+            try:
+                ctrl.pause(0.02)
+            except EmergencyStopError:
+                raise
+            remaining -= step
+
+    _steps: list[tuple[str, callable, str]] = []
+    if only_norm in ("all", "walk"):
+        _steps.append((f"caminar adelante {hold:g}s (w)", lambda c, h=hold: c.hold("w", h), "w hecho"))
+    if only_norm in ("all", "mouse"):
+        _steps.append(
+            (f"mover mouse {mouse_px}px derecha en pasos", lambda c, px=mouse_px: _move_total(c, px), f"{mouse_px}px derecha")
+        )
+        if mouse_return:
+            _steps.append(
+                (f"mover mouse {mouse_px}px izquierda en pasos", lambda c, px=mouse_px: _move_total(c, -px), f"{mouse_px}px izquierda")
+            )
+    if only_norm in ("all", "jump"):
+        _steps.append(("salto (space)", lambda c: c.tap("space", 0.05), "salto hecho"))
+    if only_norm in ("all", "crouch"):
+        _steps.append((f"agacharse {hold:g}s (ctrl)", lambda c, h=hold: c.hold("ctrl", h), "agachado"))
+    if only_norm in ("all", "click"):
+        _steps.append(("click izquierdo", lambda c: c.click("left", 0.05), "click hecho"))
+
     def _run_sequence(ctrl):  # type: ignore[no-untyped-def]
-        typer.echo("1/6: caminar adelante 0.3s (w)...")
-        ctrl.hold("w", 0.3)
-        typer.echo("   -> w hecho")
-        typer.echo("2/6: mover mouse 60px derecha en pasos...")
-        for _ in range(3):
-            ctrl.mouse_move(20, 0)
-            try:
-                ctrl.pause(0.02)
-            except EmergencyStopError:
-                raise
-        typer.echo("   -> 60px derecha")
-        typer.echo("3/6: mover mouse 60px izquierda en pasos...")
-        for _ in range(3):
-            ctrl.mouse_move(-20, 0)
-            try:
-                ctrl.pause(0.02)
-            except EmergencyStopError:
-                raise
-        typer.echo("   -> 60px izquierda")
-        typer.echo("4/6: salto (space)...")
-        ctrl.tap("space", 0.05)
-        typer.echo("   -> salto hecho")
-        typer.echo("5/6: agacharse 0.3s (ctrl)...")
-        ctrl.hold("ctrl", 0.3)
-        typer.echo("   -> agachado")
-        typer.echo("6/6: click izquierdo...")
-        ctrl.click("left", 0.05)
-        typer.echo("   -> click hecho")
+        total = len(_steps)
+        for idx, (title, action, done_msg) in enumerate(_steps, start=1):
+            typer.echo(f"{idx}/{total}: {title}...")
+            action(ctrl)
+            typer.echo(f"   -> {done_msg}")
 
     try:
         with controller:
