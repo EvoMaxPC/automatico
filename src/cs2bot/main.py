@@ -646,7 +646,10 @@ def input_test(
         )
 
     if countdown > 0:
-        typer.echo(f"Enfocá la ventana '{cfg.game.window_title}' en {countdown}s...")
+        if allow_any_window:
+            typer.echo(f"Enfocá la ventana donde querés probar (ej. Bloc de notas) en {countdown}s...")
+        else:
+            typer.echo(f"Enfocá la ventana '{cfg.game.window_title}' en {countdown}s...")
         for i in range(countdown, 0, -1):
             typer.echo(f"  {i}...")
             try:
@@ -742,6 +745,7 @@ def input_test(
         except Exception:
             pass
     except Exception as exc:
+        logger.exception("Error inesperado en input-test")
         typer.secho(f"Error inesperado: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
