@@ -16,7 +16,7 @@ MATCH_CFG_FILENAME = "cs2bot_match.cfg"
 def render_pre_cfg(settings: MatchSettings) -> str:
     """Genera cs2bot_pre.cfg (se ejecuta antes de cargar el mapa)."""
     lines: list[str] = []
-    lines.append("// cs2bot_pre.cfg - generado automáticamente, no editar a mano")
+    lines.append("// cs2bot_pre.cfg - generado automaticamente, no editar a mano")
     lines.append("// Se ejecuta ANTES de cargar el mapa: fija modo de juego y red")
     lines.append("sv_lan 1")
     if settings.preset == "dm":
@@ -33,7 +33,7 @@ def render_pre_cfg(settings: MatchSettings) -> str:
 def render_match_cfg(settings: MatchSettings) -> str:
     """Genera cs2bot_match.cfg (se ejecuta dentro del mapa), con comentarios en español."""
     lines: list[str] = []
-    lines.append("// cs2bot_match.cfg - generado automáticamente, no editar a mano")
+    lines.append("// cs2bot_match.cfg - generado automaticamente, no editar a mano")
     lines.append("// Se ejecuta DENTRO del mapa: configura bots y reglas de la partida")
     lines.append("")
     # Bots
@@ -78,7 +78,7 @@ def render_match_cfg(settings: MatchSettings) -> str:
         lines.append("mp_buy_anywhere 1")
         lines.append("mp_startmoney 16000")
         lines.append("")
-    lines.append('echo "cs2bot: configuración aplicada"')
+    lines.append('echo "cs2bot: configuracion aplicada"')
     lines.append("")
     return "\n".join(lines)
 

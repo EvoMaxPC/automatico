@@ -60,7 +60,7 @@ def test_match_cfg_basic() -> None:
     assert "mp_maxrounds 30" in txt
     assert "mp_respawn_immunitytime 0" in txt  # solo dm
     assert "mp_roundtime_defuse" not in txt  # dm no tiene defuse
-    assert 'echo "cs2bot: configuración aplicada"' in txt
+    assert 'echo "cs2bot: configuracion aplicada"' in txt
     assert "connect" not in txt.lower()
     assert "matchmaking" not in txt.lower()
     assert "sv_lan 0" not in txt
@@ -236,3 +236,30 @@ def test_cli_overrides_and_none_ignored(tmp_path: Path) -> None:
     content = (out / "cs2bot_match.cfg").read_text(encoding="utf-8")
     assert "bot_quota 5" in content
     assert "de_mirage" in result.output
+
+
+def test_cfg_ascii_pure() -> None:
+    # Los .cfg generados deben ser ASCII puro (sin tildes ni ñ) para evitar cp1252 en Windows
+    from cs2bot.gsi.cfg import render_gsi_cfg
+    from cs2bot.config import load_config
+
+    cfg = load_config()
+    for preset in ("dm", "comp", "duel"):
+        for cheats in (True, False):
+            s = build_settings(preset, cheats=cheats)
+            assert render_pre_cfg(s).isascii(), f"pre cfg no ascii preset={preset} cheats={cheats}"
+            assert render_match_cfg(s).isascii(), f"match cfg no ascii preset={preset} cheats={cheats}"
+    # GSI cfg
+    assert render_gsi_cfg(cfg).isascii()
+    # Archivos escritos también deben ser ascii
+    import tempfile
+    from pathlib import Path
+    import os
+
+    s = build_settings("dm")
+    pre, match = write_match_cfgs(s, output_dir=Path(tempfile.mkdtemp()))
+    assert pre.read_bytes().decode("utf-8").isascii()
+    assert match.read_bytes().decode("utf-8").isascii()
+    # verificar que usan \n puro, no CRLF
+    assert b"\r\n" not in pre.read_bytes()
+    assert b"\r\n" not in match.read_bytes()
