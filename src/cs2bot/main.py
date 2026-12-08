@@ -1372,6 +1372,519 @@ def dataset_prepare(
             typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)
 
 
+def _require_vision_extra() -> None:
+    """Verifica que ultralytics esté disponible, si no mensaje claro."""
+    try:
+        import importlib.util
+
+        if importlib.util.find_spec("ultralytics") is None:
+            raise ImportError
+        # también verificar torch si existe
+        if importlib.util.find_spec("torch") is None:
+            # ultralytics depende de torch, pero puede no estar
+            pass
+    except Exception:
+        typer.secho(
+            'Falta el extra de visión. Instalá con: pip install -e ".[vision]"',
+            fg=typer.colors.RED,
+            err=True,
+        )
+        raise typer.Exit(code=1)
+
+
+def _resolve_device(device: str) -> str:
+    if device != "auto":
+        return device
+    try:
+        import torch  # type: ignore
+
+        if torch.cuda.is_available():
+            return "0"
+        return "cpu"
+    except Exception:
+        return "cpu"
+
+
+@app.command("detector-train")
+def detector_train(
+    data: Path = typer.Option(..., "--data", help="Ruta a dataset.yaml."),
+    model: str = typer.Option("yolov8n.pt", "--model", help="Modelo base (yolov8n.pt). Nota: ultralytics descarga los pesos base de Internet la primera vez."),
+    epochs: int = typer.Option(50, "--epochs", min=1, help="Épocas."),
+    imgsz: int = typer.Option(640, "--imgsz", min=32, help="Tamaño de imagen."),
+    batch: int = typer.Option(16, "--batch", min=1, help="Batch size."),
+    device: str = typer.Option("auto", "--device", help="Dispositivo: auto, cpu, 0, etc."),
+    project: Path = typer.Option(Path("runs/detect"), "--project", help="Carpeta de proyecto."),
+    name: str = typer.Option("cs2bot", "--name", help="Nombre del experimento."),
+    patience: int = typer.Option(20, "--patience", min=1, help="Patience para early stopping."),
+    yes: bool = typer.Option(False, "--yes", help="No pedir confirmación ante avisos."),
+) -> None:
+    """Entrena el detector YOLO."""
+    _require_vision_extra()
+    # safety para project
+    try:
+        from cs2bot.safety import assert_not_steamapps
+
+        assert_not_steamapps(project)
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # preflight
+    try:
+        from cs2bot.vision.training import preflight_dataset
+    except Exception as exc:
+        typer.secho(f"Error al cargar training: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    msgs = preflight_dataset(data)
+    errors = [m for m in msgs if m.startswith("error:")]
+    warnings = [m for m in msgs if m.startswith("aviso:")]
+    if errors:
+        typer.secho("Errores de preflight:", fg=typer.colors.RED, err=True)
+        for e in errors:
+            typer.echo(f"  {e}", err=True)
+        raise typer.Exit(code=1)
+    if warnings:
+        typer.secho("Avisos:", fg=typer.colors.YELLOW)
+        for w in warnings:
+            typer.echo(f"  {w}")
+        if not yes:
+            if not typer.confirm("¿Continuar de todas formas?"):
+                typer.echo("Cancelado.")
+                raise typer.Exit(code=1)
+
+    resolved = _resolve_device(device)
+    typer.echo(f"Dispositivo: {resolved} (solicitado: {device})")
+    if resolved == "cpu":
+        typer.secho(
+            "Aviso: entrenar en CPU va a ser MUY lento. Sugerencia: bajá --epochs/--imgsz o entrená en Google Colab y traé solo el best.pt a una carpeta models/.",
+            fg=typer.colors.YELLOW,
+        )
+    # Aviso CS2
+    try:
+        from cs2bot.safety import is_cs2_running
+
+        if is_cs2_running():
+            typer.secho(
+                "Aviso: CS2 está corriendo. No conviene entrenar con CS2 abierto (compite por la GPU).",
+                fg=typer.colors.YELLOW,
+            )
+    except Exception:
+        pass
+
+    # Preparar args
+    try:
+        from cs2bot.vision.training import build_train_args
+    except Exception as exc:
+        typer.secho(f"Error al cargar training: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    args = build_train_args(
+        data_yaml=data,
+        model=model,
+        epochs=epochs,
+        imgsz=imgsz,
+        batch=batch,
+        device=resolved,
+        project=str(project),
+        name=name,
+        patience=patience,
+    )
+
+    # Entrenar (lazy)
+    try:
+        from ultralytics import YOLO  # type: ignore
+
+        typer.echo(f"Entrenando con {model} por {epochs} épocas (imgsz {imgsz}, batch {batch})...")
+        yolo_model = YOLO(model)
+        typer.echo(f"Nota: si es la primera vez, ultralytics descargará {model} de Internet.")
+        results = yolo_model.train(**args)
+        # Intentar obtener best.pt
+        # ultralytics guarda en project/name/weights/best.pt
+        best = Path(project) / name / "weights" / "best.pt"
+        # También puede estar en results.saved? Pero usamos path esperado
+        # Si no existe, intentar buscar
+        if not best.exists():
+            # buscar recursivamente
+            candidates = list(Path(project).rglob("best.pt"))
+            if candidates:
+                best = candidates[-1]
+        typer.echo(f"Entrenamiento terminado. best.pt: {best if best.exists() else 'no encontrado (revisá runs/detect)'}")
+        # Métricas por clase si disponibles
+        try:
+            # results puede ser objeto o None
+            # Intentar extraer métricas
+            metrics = None
+            # YOLO train a veces retorna None, pero deja runs
+            # Intentar leer si results tiene atributos
+            if results is not None:
+                # results puede tener .results_dict o similar
+                # No inventamos, solo mostramos si existe
+                if hasattr(results, "results_dict"):
+                    metrics = results.results_dict  # type: ignore
+                elif isinstance(results, dict):
+                    metrics = results
+            if metrics:
+                typer.echo(f"Métricas: {metrics}")
+            else:
+                # Buscar metrics en disco? No, omitir
+                pass
+        except Exception:
+            pass
+        # Intentar mostrar métricas por clase si existen en results
+        try:
+            if results is not None and hasattr(results, "box"):
+                # no estándar, skip
+                pass
+        except Exception:
+            pass
+    except Exception as exc:
+        typer.secho(f"Error durante el entrenamiento: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("detector-eval")
+def detector_eval(
+    weights: Path = typer.Option(..., "--weights", help="Ruta a best.pt."),
+    data: Path = typer.Option(..., "--data", help="Ruta a dataset.yaml."),
+    imgsz: int = typer.Option(640, "--imgsz", min=32, help="Tamaño de imagen."),
+    device: str = typer.Option("auto", "--device", help="Dispositivo."),
+) -> None:
+    """Evalúa el detector."""
+    _require_vision_extra()
+    if not Path(weights).exists():
+        typer.secho(f"No existe weights: {weights}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if not Path(data).exists():
+        typer.secho(f"No existe data: {data}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    resolved = _resolve_device(device)
+    typer.echo(f"Dispositivo: {resolved}")
+    try:
+        from ultralytics import YOLO  # type: ignore
+
+        model = YOLO(str(weights))
+        results = model.val(data=str(data), imgsz=imgsz, device=resolved)
+        # Mostrar métricas por clase si disponibles
+        try:
+            # results puede tener box.map etc
+            if hasattr(results, "box"):
+                box = results.box  # type: ignore
+                # box puede tener mp, mr, map50, map
+                for attr in ("mp", "mr", "map50", "map"):
+                    if hasattr(box, attr):
+                        val = getattr(box, attr)
+                        typer.echo(f"{attr}: {val}")
+                # por clase
+                if hasattr(box, "maps"):
+                    typer.echo(f"maps por clase: {box.maps}")
+            else:
+                typer.echo(f"Resultados: {results}")
+        except Exception:
+            typer.echo(f"Resultados: {results}")
+    except Exception as exc:
+        typer.secho(f"Error en evaluación: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+
+@app.command("detector-predict")
+def detector_predict(
+    weights: Path = typer.Option(..., "--weights", help="Ruta a best.pt."),
+    image: Path | None = typer.Option(None, "--image", help="Imagen individual."),
+    dir: Path | None = typer.Option(None, "--dir", help="Carpeta con imágenes."),
+    conf: float = typer.Option(0.25, "--conf", min=0.0, max=1.0, help="Umbral de confianza."),
+    out_dir: Path | None = typer.Option(None, "--out-dir", help="Carpeta de salida (por defecto runs/predict/<timestamp>/)."),
+    device: str = typer.Option("auto", "--device", help="Dispositivo."),
+) -> None:
+    """Predice sobre imágenes."""
+    _require_vision_extra()
+    if not Path(weights).exists():
+        typer.secho(f"No existe weights: {weights}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if image is None and dir is None:
+        typer.secho("Debes indicar --image o --dir", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if image is not None and dir is not None:
+        typer.secho("Usá solo uno: --image o --dir", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # Resolver out_dir
+    if out_dir is None:
+        from datetime import datetime
+
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        out = Path("runs/predict") / stamp
+    else:
+        out = Path(out_dir)
+    try:
+        from cs2bot.safety import assert_not_steamapps
+
+        assert_not_steamapps(out)
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    out.mkdir(parents=True, exist_ok=True)
+
+    resolved = _resolve_device(device)
+    typer.echo(f"Dispositivo: {resolved}")
+
+    # Recolectar imágenes
+    images: list[Path] = []
+    if image is not None:
+        if not Path(image).exists():
+            typer.secho(f"No existe imagen: {image}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        images = [Path(image)]
+    else:
+        assert dir is not None
+        if not Path(dir).exists():
+            typer.secho(f"No existe dir: {dir}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        for p in Path(dir).iterdir():
+            if p.is_file() and p.suffix.lower() in {".jpg", ".jpeg", ".png"}:
+                images.append(p)
+        images = sorted(images)
+        if not images:
+            typer.secho(f"No hay imágenes en {dir}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+
+    try:
+        from cs2bot.vision.detector import UltralyticsBackend, Detector
+        import cv2  # type: ignore
+    except Exception as exc:
+        typer.secho(f"Error al cargar detector: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved)
+        detector = Detector(backend)
+    except Exception as exc:
+        typer.secho(f"Error al cargar modelo: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # Colores
+    COLORS = {0: (255, 0, 0), 1: (0, 128, 255)}
+
+    summary_path = out / "predictions.jsonl"
+    import json
+
+    with open(summary_path, "w", encoding="utf-8") as out_json:
+        for img_path in images:
+            img = cv2.imread(str(img_path))
+            if img is None:
+                typer.secho(f"No se pudo leer {img_path}", fg=typer.colors.YELLOW)
+                continue
+            try:
+                dets = detector.predict(img)
+            except Exception as exc:
+                typer.secho(f"Error en predicción {img_path}: {exc}", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1) from exc
+            # Dibujar
+            vis = img.copy()
+            for d in dets:
+                color = COLORS.get(d.cls, (0, 255, 0))
+                cv2.rectangle(vis, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), color, 2)
+                label = f"{d.name} {d.conf:.2f}"
+                cv2.putText(vis, label, (int(d.x1), max(10, int(d.y1) - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+            out_img = out / img_path.name
+            cv2.imwrite(str(out_img), vis)
+            # resumen
+            entry = {
+                "file": img_path.name,
+                "detections": [
+                    {"cls": d.cls, "name": d.name, "conf": d.conf, "x1": d.x1, "y1": d.y1, "x2": d.x2, "y2": d.y2}
+                    for d in dets
+                ],
+            }
+            out_json.write(json.dumps(entry) + "\n")
+            typer.echo(f"{img_path.name}: {len(dets)} detecciones")
+
+    typer.echo(f"Resultados en {out}")
+    typer.echo(f"Resumen: {summary_path}")
+
+
+@app.command("detector-bench")
+def detector_bench(
+    weights: Path = typer.Option(..., "--weights", help="Ruta a best.pt."),
+    seconds: float = typer.Option(15.0, "--seconds", min=0.0, help="Segundos a medir."),
+    conf: float = typer.Option(0.25, "--conf", min=0.0, max=1.0, help="Umbral."),
+    device: str = typer.Option("auto", "--device", help="Dispositivo."),
+    save_last: Path | None = typer.Option(None, "--save-last", help="Guardar último frame anotado."),
+) -> None:
+    """Benchmark de captura + inferencia."""
+    _require_vision_extra()
+    if not Path(weights).exists():
+        typer.secho(f"No existe weights: {weights}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # Emergency best-effort
+    emergency = None
+    try:
+        from cs2bot.control.emergency import EmergencyStop
+        from cs2bot.config import load_config
+
+        cfg = load_config()
+        try:
+            emergency = EmergencyStop(cfg.input.emergency_key)
+            try:
+                emergency.start()
+            except Exception:
+                emergency = None
+        except Exception:
+            emergency = None
+    except Exception:
+        emergency = None
+
+    resolved = _resolve_device(device)
+    typer.echo(f"Dispositivo: {resolved}")
+
+    try:
+        from cs2bot.config import load_config
+        from cs2bot.capture.screen import ScreenCapture, CaptureError
+        from cs2bot.vision.detector import UltralyticsBackend, Detector
+        import cv2  # type: ignore
+
+        cfg = load_config()
+        cap = ScreenCapture(cfg)
+    except Exception as exc:
+        typer.secho(f"Error al cargar captura/detector: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved)
+        detector = Detector(backend)
+    except Exception as exc:
+        typer.secho(f"Error al cargar modelo: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # Métricas
+    import time
+
+    def _percentile(data: list[float], p: float) -> float:
+        if not data:
+            return 0.0
+        s = sorted(data)
+        k = (len(s) - 1) * (p / 100)
+        f = int(k)
+        c = min(f + 1, len(s) - 1)
+        if f == c:
+            return float(s[f])
+        d0 = s[f] * (c - k)
+        d1 = s[c] * (k - f)
+        return float(d0 + d1)
+
+    COLORS = {0: (255, 0, 0), 1: (0, 128, 255)}
+
+    try:
+        with cap:
+            typer.echo(f"Midiendo {seconds}s (F10 para parar)...")
+            latencies: list[float] = []
+            grab_times: list[float] = []
+            e2e_times: list[float] = []
+            det_counts: list[int] = []
+            last_vis = None
+
+            start = time.perf_counter()
+            last_print = start
+            total_frames = 0
+
+            while True:
+                if seconds is not None and (time.perf_counter() - start) >= seconds:
+                    break
+                if emergency and emergency.triggered:
+                    typer.echo("Emergencia F10 detectada.")
+                    break
+
+                # capture
+                t0 = time.perf_counter()
+                try:
+                    frame = cap.grab()
+                except Exception as exc:
+                    typer.secho(f"Error de captura: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+                t1 = time.perf_counter()
+                grab_times.append((t1 - t0) * 1000.0)
+
+                # inference
+                t2 = time.perf_counter()
+                try:
+                    dets = detector.predict(frame)
+                except Exception as exc:
+                    typer.secho(f"Error de inferencia: {exc}", fg=typer.colors.RED, err=True)
+                    raise typer.Exit(code=1) from exc
+                t3 = time.perf_counter()
+                latencies.append((t3 - t2) * 1000.0)
+                e2e_times.append((t3 - t0) * 1000.0)
+                det_counts.append(len(dets))
+
+                # visual para save_last
+                vis = frame.copy()
+                for d in dets:
+                    color = COLORS.get(d.cls, (0, 255, 0))
+                    cv2.rectangle(vis, (int(d.x1), int(d.y1)), (int(d.x2), int(d.y2)), color, 2)
+                    cv2.putText(vis, f"{d.name} {d.conf:.2f}", (int(d.x1), max(10, int(d.y1) - 5)), cv2.FONT_HERSHEY_SIMPLEX, 0.5, color, 1)
+                last_vis = vis
+                total_frames += 1
+
+                # progreso 1s
+                now = time.perf_counter()
+                if now - last_print >= 1.0:
+                    typer.echo(f"[{now-start:.0f}s] frames:{total_frames} avg_lat:{detector.avg_latency_ms:.1f}ms dets:{sum(det_counts)/len(det_counts):.1f}")
+                    last_print = now
+
+                # interrupción
+                if emergency and emergency.wait(timeout=0.01):
+                    break
+
+            elapsed = time.perf_counter() - start
+            if elapsed <= 0:
+                elapsed = 1e-6
+            avg_fps_cap = total_frames / elapsed if grab_times else 0
+            # latencia
+            avg_lat = sum(latencies) / len(latencies) if latencies else 0
+            p95_lat = _percentile(latencies, 95) if latencies else 0
+            avg_grab = sum(grab_times) / len(grab_times) if grab_times else 0
+            p95_grab = _percentile(grab_times, 95) if grab_times else 0
+            avg_e2e = sum(e2e_times) / len(e2e_times) if e2e_times else 0
+            avg_det = sum(det_counts) / len(det_counts) if det_counts else 0
+            e2e_fps = 1000.0 / avg_e2e if avg_e2e > 0 else 0
+
+            typer.echo("")
+            typer.echo("--- Resultados detector-bench ---")
+            typer.echo(f"Frames: {total_frames} en {elapsed:.2f}s")
+            typer.echo(f"FPS captura: {avg_fps_cap:.1f} (grab medio {avg_grab:.2f}ms p95 {p95_grab:.2f}ms)")
+            typer.echo(f"Latencia inferencia: avg {avg_lat:.2f}ms p95 {p95_lat:.2f}ms (última {detector.last_latency_ms:.2f}ms)")
+            typer.echo(f"FPS e2e (captura+inferencia): {e2e_fps:.1f} (avg e2e {avg_e2e:.2f}ms)")
+            typer.echo(f"Detecciones promedio por frame: {avg_det:.2f}")
+
+            if save_last is not None and last_vis is not None:
+                try:
+                    save_last.parent.mkdir(parents=True, exist_ok=True)
+                    import cv2 as cv2s
+
+                    ok = cv2s.imwrite(str(save_last), last_vis)
+                    if ok:
+                        typer.echo(f"Último frame guardado en: {save_last}")
+                    else:
+                        typer.secho(f"No se pudo guardar {save_last}", fg=typer.colors.RED, err=True)
+                except Exception as exc:
+                    typer.secho(f"Error al guardar {save_last}: {exc}", fg=typer.colors.RED, err=True)
+
+    except typer.Exit:
+        raise
+    except KeyboardInterrupt:
+        typer.echo("Interrumpido.")
+    except Exception as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        if emergency:
+            try:
+                emergency.stop()
+            except Exception:
+                pass
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()
