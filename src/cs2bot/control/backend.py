@@ -27,7 +27,7 @@ MOUSEEVENTF_MIDDLEUP = 0x0040
 # Scancodes que requieren EXTENDEDKEY (flechas)
 EXTENDED_SCANCODES = {0x48, 0x50, 0x4B, 0x4D}
 
-# Tipos Windows correctos sin depender de wintypes.ULONG_PTR inexistente
+# Tipos Windows correctos sin depender de wintypes (ULONG_PTR no existe en wintypes)
 ULONG_PTR = ctypes.c_size_t
 DWORD = ctypes.c_uint32
 WORD = ctypes.c_uint16
