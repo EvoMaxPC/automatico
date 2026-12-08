@@ -141,6 +141,12 @@ def test_run_dry_run_with_fakes(tmp_path, monkeypatch):
     # create dummy weights file
     weights = tmp_path / "v1.pt"
     weights.write_bytes(b"dummy")
+    # usar tmp_path como output_dir para no escribir en runs/
+    from cs2bot.config import load_config
+    orig_cfg = load_config()
+    fake_cfg = orig_cfg.model_copy(update={"experiment": orig_cfg.experiment.model_copy(update={"output_dir": str(tmp_path / "runs")})})
+    monkeypatch.setattr("cs2bot.config.load_config", lambda path=None: fake_cfg)
+    monkeypatch.setattr("cs2bot.main.load_config", lambda path=None: fake_cfg)
 
     result = runner.invoke(app, ["run", "--dry-run", "--seconds", "0.2", "--weights", str(weights)])
     assert result.exit_code == 0, f"{result.output}\n{result.exception}"

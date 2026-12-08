@@ -161,6 +161,7 @@ def test_dry_run_no_controller_calls(tmp_path, monkeypatch):
         no_fire=False,
         emergency=FakeEmergency(),
         clock=clock,
+        focus_check=lambda: True,
     )
     # should have no controller calls except release_all in finally (maybe)
     # filter out release_all
@@ -204,6 +205,7 @@ def test_no_fire_never_click(tmp_path, monkeypatch):
         no_fire=True,
         emergency=FakeEmergency(),
         clock=clock,
+        focus_check=lambda: True,
     )
     clicks = [e for e in fake_ctrl.events if e[0] == "click"]
     assert len(clicks) == 0, f"no_fire hizo click: {clicks}"
@@ -256,6 +258,7 @@ def test_exception_releases_keys(tmp_path):
         dry_run=False,
         emergency=FakeEmergency(),
         clock=clock,
+        focus_check=lambda: True,
     )
     # after run, release_all should have been called at least once
     assert ("release_all", None) in fake_ctrl.events
@@ -396,6 +399,7 @@ def test_scenario_patrol_acquire_engage_search_patrol(tmp_path):
         dry_run=True,
         emergency=FakeEmergency(),
         clock=clock,
+        focus_check=lambda: True,
     )
     cs2bot.agent.calibration.resolve_counts_per_px = orig_resolve
 
