@@ -174,7 +174,7 @@ class Policy:
                 if dx != 0 or dy != 0:
                     self.last_move_t = frame_t
             # fuego
-            can_fire = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac)
+            can_fire = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
             # strafe leve alternando cada ~0.5s
             strafe_dir = 0
             if now - self.last_engage_strafe_t > 0.4:

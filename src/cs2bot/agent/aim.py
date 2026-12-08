@@ -58,26 +58,30 @@ def should_fire(
     crosshair_xy: list[int],
     aim_height_frac: float,
     fire_tolerance_frac: float,
+    fire_min_tolerance_px: int = 6,
 ) -> bool:
     """¿Debería disparar?
 
     Fórmula documentada:
         error_x = aim_x - crosshair_x
         error_y = aim_y - crosshair_y
-        fire si |error_x| < fire_tolerance_frac * (ancho_caja/2)
-              y |error_y| < fire_tolerance_frac * (alto_caja/2)
+        tol_x = max(fire_tolerance_frac * (ancho_caja/2), fire_min_tolerance_px)
+        tol_y = max(fire_tolerance_frac * (alto_caja/2), fire_min_tolerance_px)
+        fire si |error_x| < tol_x y |error_y| < tol_y
 
     Es decir, la mira debe estar dentro de un rectángulo centrado en la caja
-    cuyo tamaño es fire_tolerance_frac del tamaño de la caja. Con frac=0.35,
-    se exige estar dentro del 35% central de la caja (muy estricto horizontal y vertical).
+    cuyo tamaño es fire_tolerance_frac del tamaño de la caja, pero nunca
+    menor que fire_min_tolerance_px (default 6) para no ser demasiado estricto
+    en cajas lejanas pequeñas. Con frac=0.35, se exige estar dentro del 35%
+    central de la caja o al menos 6 px.
     """
     if det.width <= 0 or det.height <= 0:
         return False
     aim_x, aim_y = aim_point(det, aim_height_frac)
     err_x = aim_x - crosshair_xy[0]
     err_y = aim_y - crosshair_xy[1]
-    tol_x = fire_tolerance_frac * (det.width / 2.0)
-    tol_y = fire_tolerance_frac * (det.height / 2.0)
+    tol_x = max(fire_tolerance_frac * (det.width / 2.0), float(fire_min_tolerance_px))
+    tol_y = max(fire_tolerance_frac * (det.height / 2.0), float(fire_min_tolerance_px))
     return abs(err_x) < tol_x and abs(err_y) < tol_y
 
 
