@@ -494,9 +494,17 @@ se fijan **antes** de cargar el mapa, por eso van en `cs2bot_pre.cfg`
 (`exec` antes de `map`). Los `mp_*` y `bot_*` se aplican **dentro** del mapa,
 por eso van en `cs2bot_match.cfg` (`exec` después de cargar).
 
+> **Partida continua:** `cs2bot_match.cfg` fija `mp_roundtime 60`,
+> `mp_roundtime_defuse 60`, `mp_roundtime_hostage 60`, `mp_timelimit 0`,
+> `mp_maxrounds 0` y `mp_ignore_round_win_conditions 1` para que el reloj no
+> termine la partida (vimos 3:57 → fin por tiempo). No incluye
+> `mp_restartgame`; si la partida ya estaba en curso, escribí una vez en la
+> consola `mp_restartgame 1` para que el reloj tome el valor nuevo.
+
 > **Advertencia:** los `cvars` de CS2 cambian entre actualizaciones. Si ves
 > `Unknown command` al hacer `exec`, es inofensivo pero reportalo para actualizar
 > los templates. `cs2bot` nunca genera `connect`, `matchmaking` ni `sv_lan 0`.
+> `mp_do_warmup_period` fue retirado por dar `Unknown command`.
 
 ## Dataset de enemigos (detector YOLO)
 
