@@ -149,10 +149,13 @@ class AgentConfig(BaseModel):
     aim_deadzone_px: int = Field(default=2, ge=0)
     max_step_counts: int = Field(default=400, ge=1)
     fire_tolerance_frac: float = Field(default=0.35, ge=0.0, le=2.0)
+    fire_min_tolerance_px: int = Field(default=6, ge=0, description="Tolerancia mínima en píxeles para disparo, efectiva = max(frac*ancho/2, min_px)")
     shot_interval_ms: int = Field(default=140, ge=0)
     burst_max: int = Field(default=3, ge=1)
     burst_pause_ms: int = Field(default=300, ge=0)
     latency_comp_ms: int = Field(default=150, ge=0)
+    acquire_timeout_s: float = Field(default=1.0, ge=0.1, le=10.0, description="Tiempo máximo en ACQUIRE sin confirmar antes de volver a PATROL")
+    acquire_cooldown_s: float = Field(default=3.0, ge=0.0, le=10.0, description="Tiempo que se ignora pista no confirmada tras timeout")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(
@@ -170,7 +173,7 @@ class AgentConfig(BaseModel):
     )
     calibration_max_shift_px: int = Field(default=150, ge=1, description="Rango máximo de búsqueda de pico en px")
     calibration_psr_thresh: float = Field(default=8.0, ge=0.0, description="Umbral PSR para pico confiable")
-    calibration_ratio_thresh: float = Field(default=2.0, ge=0.0, description="Umbral ratio pico/segundo pico")
+    calibration_ratio_thresh: float = Field(default=1.2, ge=0.0, description="Umbral ratio pico/segundo pico")
 
     @field_validator("crosshair_xy", mode="after")
     @classmethod
