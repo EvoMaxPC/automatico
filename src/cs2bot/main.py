@@ -1369,6 +1369,17 @@ def label(
         min=1,
         help="Tamaño mínimo de caja en píxeles.",
     ),
+    start: int | None = typer.Option(
+        None,
+        "--start",
+        min=1,
+        help="Índice del frame inicial (1-indexado, 1..N).",
+    ),
+    review: bool = typer.Option(
+        False,
+        "--review",
+        help="Incluir también los frames ya etiquetados (por defecto solo no revisados).",
+    ),
 ) -> None:
     """Etiquetador YOLO con OpenCV."""
     # Sin assert_safe_environment (no envía input)
@@ -1409,7 +1420,10 @@ def label(
         raise typer.Exit(code=1) from exc
 
     try:
-        run_label_gui(p, only_unreviewed=only_unreviewed, min_size=min_size)
+        run_label_gui(p, only_unreviewed=only_unreviewed, min_size=min_size, start=start, review=review)
+    except ValueError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2) from exc
     except RuntimeError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
