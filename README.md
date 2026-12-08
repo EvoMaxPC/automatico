@@ -394,6 +394,8 @@ callback (suelta teclas/botones incluso si el hilo principal está en
    python -m cs2bot.main input-test --allow-any-window --countdown 3
    # o en seco:
    python -m cs2bot.main input-test --dry-run --countdown 0
+   # diagnóstico: solo mouse 600px sin vuelta para ver la cámara
+   python -m cs2bot.main input-test --allow-any-window --dry-run --countdown 0 --only mouse --mouse-px 600 --no-mouse-return
    ```
    Abrí el Bloc de notas y enfocarlo en la cuenta regresiva. Debe caminar
    `w`, mover mouse, saltar, agacharse y clickear.
@@ -401,8 +403,13 @@ callback (suelta teclas/botones incluso si el hilo principal está en
 3. **CS2 real** (solo local offline contra bots con `-insecure`):
    ```bash
    python -m cs2bot.main input-test --countdown 5
+   # diagnóstico: cámara muy sutil → probar giro visible
+   python -m cs2bot.main input-test --only mouse --mouse-px 600 --no-mouse-return
+   # diagnóstico: agacharse más visible
+   python -m cs2bot.main input-test --only crouch --hold 1.0
    ```
    Con la partida enfocada, hace la misma secuencia corta y reversible.
+   Opciones de diagnóstico: `--mouse-px N` (1..1500, default 60) y `--hold SEGUNDOS` (0.05..3.0, default 0.3) controlan la distancia del mouse y la duración de w/ctrl; `--only {all,walk,mouse,jump,crouch,click}` (default all) ejecuta solo ese paso con numeración 1/N; `--mouse-return/--no-mouse-return` (default --mouse-return) evita que el giro se cancele.
 
 Si el comando termina con `Error de entrada: solo está soportado en Windows`
 es porque estás en Linux/Mac: usá `--dry-run` (imprime eventos simulados y
