@@ -127,6 +127,7 @@ def test_windows_backend_fake_user32(monkeypatch) -> None:
     backend.key_down(0x11)
     assert len(fake.calls) == 1
     assert fake.calls[-1]["cbSize"] == ctypes.sizeof(INPUT)
+    assert fake.calls[-1]["n"] == 1
     backend.key_up(0x11)
     assert len(fake.calls) == 2
     # mouse_move
@@ -136,8 +137,9 @@ def test_windows_backend_fake_user32(monkeypatch) -> None:
     backend.mouse_button("left", True)
     backend.mouse_button("left", False)
     assert len(fake.calls) == 5
-    # click method (down+up con espera)
-    # Para evitar sleep real, no lo probamos aquí
+    # Verificar que todos los calls usaron cbSize correcto
+    for c in fake.calls:
+        assert c["cbSize"] == ctypes.sizeof(INPUT)
 
 
 def test_windows_backend_real_no_send() -> None:
@@ -189,3 +191,17 @@ def test_emergency_and_controller_default_windows() -> None:
     backend = FakeBackend()
     ctrl = Controller(backend=backend, emergency=es, window_title="test", require_focus=False)
     assert ctrl is not None
+
+
+def test_no_wintypes_ulong_ptr_in_src() -> None:
+    """Falla si aparece wintypes.ULONG_PTR en src/."""
+    import pathlib
+
+    src_root = pathlib.Path(__file__).parent.parent / "src"
+    bad = "wintypes.ULONG_PTR"
+    found = []
+    for p in src_root.rglob("*.py"):
+        text = p.read_text(encoding="utf-8")
+        if bad in text:
+            found.append(str(p.relative_to(src_root.parent)))
+    assert not found, f"{bad} encontrado en {found}, usar ctypes.c_size_t"
