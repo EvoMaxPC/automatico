@@ -94,6 +94,101 @@ def check(
         typer.secho("Entorno seguro.", fg=typer.colors.GREEN)
 
 
+@app.command("agent-calibrate")
+def agent_calibrate(
+    config_path: Path = typer.Option(
+        DEFAULT_CONFIG_PATH,
+        "--config",
+        "-c",
+        help=CONFIG_OPTION_HELP,
+    ),
+    countdown: int = typer.Option(5, "--countdown", min=0, help="Segundos de cuenta atrás para enfocar CS2."),
+    settle: float = typer.Option(0.4, "--settle", min=0.1, max=2.0, help="Segundos de espera tras mover el mouse."),
+    output: Path | None = typer.Option(None, "--output", help="Ruta para calibration.json (por defecto runs/calibration.json)."),
+) -> None:
+    """Mide counts por píxel con correlación de fase."""
+    cfg = _load(config_path)
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # emergency
+    try:
+        from cs2bot.control.emergency import EmergencyStop
+    except Exception as exc:
+        typer.secho(f"Error al cargar emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    try:
+        emergency = EmergencyStop(cfg.input.emergency_key)
+        emergency.start()
+    except Exception as exc:
+        typer.secho(f"Error emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # capture y controller
+    try:
+        from cs2bot.capture.screen import ScreenCapture
+        from cs2bot.control.controller import build_controller
+
+        cap = ScreenCapture(cfg)
+        controller = build_controller(cfg, dry_run=False, require_focus=False)
+        # no necesitamos foco estricto para calibrar, pero sí CS2 al frente
+    except Exception as exc:
+        typer.secho(f"Error al inicializar captura/controller: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    # calibrar con try/finally para soltar y volver
+    try:
+        from cs2bot.agent.calibration import run_calibration
+
+        # usar controller interno, emergency ya activo
+        # envolver controller para que emergency corte en cualquier momento
+        with cap:
+            with controller:
+                # asegurar que controller emergency esté activo
+                try:
+                    controller._emergency.start()
+                except Exception:
+                    pass
+                result = run_calibration(
+                    capture=cap,
+                    controller=controller,
+                    emergency=emergency,
+                    capture_w=cfg.capture.width,
+                    capture_h=cfg.capture.height,
+                    countdown_s=countdown,
+                    settle_s=settle,
+                    output_path=output,
+                )
+                typer.echo(f"Calibración exitosa: x={result.counts_per_px_x:.4f} y={result.counts_per_px_y:.4f}")
+    except RuntimeError as exc:
+        typer.secho(f"Calibración abortada: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        typer.secho(f"Error inesperado: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        try:
+            cap.close()
+        except Exception:
+            pass
+
+
 @app.command()
 def run(
     config_path: Path = typer.Option(
