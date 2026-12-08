@@ -22,6 +22,9 @@ dependencies = [
 dev = [
     "pytest>=8.0",
 ]
+vision = [
+    "ultralytics>=8.3",
+]
 
 [project.scripts]
 cs2bot = "cs2bot.main:main"
