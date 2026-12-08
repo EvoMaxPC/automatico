@@ -156,10 +156,23 @@ La configuración vive en `config/config.yaml`:
 | `capture`    | `height`       | `720`                  |
 | `capture`    | `target_fps`   | `30`                   |
 | `input`      | `emergency_key`| `f10`                  |
+| `keys`       | `forward`      | `w`                    |
+| `keys`       | `back`         | `s`                    |
+| `keys`       | `left`         | `a`                    |
+| `keys`       | `right`        | `d`                    |
+| `keys`       | `jump`         | `space`                |
+| `keys`       | `crouch`       | `ctrl`                 |
+| `keys`       | `walk`         | `shift`                |
+| `keys`       | `reload`       | `r`                    |
+| `keys`       | `use`          | `e`                    |
 | `experiment` | `output_dir`   | `runs`                 |
 
 El archivo se valida con pydantic al arrancar; si falta una sección o un
-valor no es válido, la CLI termina con un error claro.
+valor no es válido, la CLI termina con un error claro. Las teclas de `keys`
+deben coincidir con las que tenés configuradas en CS2 (si cambiaste agacharse
+a SHIFT, poné `keys.crouch: shift` y `keys.walk: ctrl` como en este repo); si
+un nombre no existe en el mapa de scancodes, verás el error `Tecla desconocida`
+con la lista de válidas.
 
 ## Lanzar CS2 con `-insecure`
 
@@ -409,7 +422,7 @@ callback (suelta teclas/botones incluso si el hilo principal está en
    python -m cs2bot.main input-test --only crouch --hold 1.0
    ```
    Con la partida enfocada, hace la misma secuencia corta y reversible.
-   Opciones de diagnóstico: `--mouse-px N` (1..1500, default 60) y `--hold SEGUNDOS` (0.05..3.0, default 0.3) controlan la distancia del mouse y la duración de w/ctrl; `--only {all,walk,mouse,jump,crouch,click}` (default all) ejecuta solo ese paso con numeración 1/N; `--mouse-return/--no-mouse-return` (default --mouse-return) evita que el giro se cancele.
+   Opciones de diagnóstico: `--mouse-px N` (1..1500, default 60) y `--hold SEGUNDOS` (0.05..3.0, default 0.3) controlan la distancia del mouse y la duración de w/ctrl; `--only {all,walk,mouse,jump,crouch,click}` (default all) ejecuta solo ese paso con numeración 1/N; `--mouse-return/--no-mouse-return` (default --mouse-return) evita que el giro se cancele; `--crouch-key NOMBRE` (default: `keys.crouch` de la config) elige la tecla de agacharse (debe coincidir con CS2, ej. `shift` en este repo) y se muestra como `agacharse 2.0s (shift)`.
 
 Si el comando termina con `Error de entrada: solo está soportado en Windows`
 es porque estás en Linux/Mac: usá `--dry-run` (imprime eventos simulados y
