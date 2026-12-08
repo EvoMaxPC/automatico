@@ -307,20 +307,82 @@ def run_agent_loop(
             unconfirmed = [t for t in tracker.tracks if not t.confirmed]
             target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac)
 
-            # motion diff
-            if prev_frame is not None and effective_cfg.patrol.stuck_frames:
-                diff = frame_diff_metric(prev_frame, frame, fw, fh)
-                diff_history.append(diff)
-                # limitar historia
-                if len(diff_history) > 100:
-                    diff_history = diff_history[-100:]
-            else:
-                diff_history.append(999.0) if prev_frame is not None else None
+            # motion diff con MotionBuffer 0.3s + ignore_zones (corrige pared)
+            motion_score: float | None = None
+            try:
+                frame_bgr = frame  # CaptureThread guarda frame BGR directo
+                # si es tupla, ya es frame
+                motion_buffer.push(frame_bgr, frame_t)
+                delayed = motion_buffer.get_delayed(now)
+                if delayed is not None:
+                    ignore_z = getattr(effective_cfg, "ignore_zones", None)
+                    motion_score = frame_diff_metric(delayed, frame_bgr, frame_w=fw, frame_h=fh, ignore_zones=ignore_z)
+                    diff_history.append(motion_score)
+                    if len(diff_history) > 100:
+                        diff_history = diff_history[-100:]
+                    # métricas para log/resumen
+                    try:
+                        stuck_thresh = getattr(effective_cfg, "stuck_motion_thresh", effective_cfg.patrol.stuck_diff_threshold)
+                    except Exception:
+                        stuck_thresh = 2.5
+                    try:
+                        stuck_time = getattr(effective_cfg, "stuck_time_s", 1.5)
+                    except Exception:
+                        stuck_time = 1.5
+                    # acumulación bajo umbral al final de historia
+                    low_start = None
+                    for i in range(len(diff_history) - 1, -1, -1):
+                        if diff_history[i] < stuck_thresh:
+                            continue
+                        else:
+                            low_start = i + 1
+                            break
+                    if low_start is None:
+                        low_start = 0
+                    low_count = len(diff_history) - low_start
+                    stuck_accum_s = 0.0
+                    stuck_candidate = False
+                    if low_count > 0 and all(v < stuck_thresh for v in diff_history[low_start:]):
+                        # estimar tiempo según intervalo medio (usar frame_interval de captura o clock)
+                        # fallback 1/30 si no hay datos
+                        est_interval = 0.033
+                        try:
+                            if len(e2e_times) > 0:
+                                est_interval = sum(e2e_times[-10:]) / len(e2e_times[-10:]) / 1000.0
+                                if est_interval <= 0:
+                                    est_interval = 0.05
+                        except Exception:
+                            pass
+                        stuck_accum_s = round(low_count * est_interval, 2)
+                        stuck_candidate = stuck_accum_s >= 0.8 * stuck_time
+                    metrics_state["motion_score"] = round(float(motion_score), 2) if motion_score is not None else None
+                    metrics_state["stuck_candidate"] = stuck_candidate
+                    metrics_state["stuck_accum_s"] = stuck_accum_s
+                    # máx racha PATROL forward sin giro con motion bajo
+                    try:
+                        is_patrol = getattr(policy, "state", None) and policy.state.value == "PATROL"
+                        last_fwd = getattr(policy, "_last_action_forward", True)
+                        last_dx = abs(getattr(policy, "_last_action_mouse_dx", 0))
+                        if is_patrol and last_fwd and last_dx <= 5 and motion_score is not None and motion_score < stuck_thresh:
+                            if patrol_low_start is None:
+                                patrol_low_start = now
+                            racha = now - patrol_low_start
+                            if racha > max_patrol_stuck_racha:
+                                max_patrol_stuck_racha = racha
+                        else:
+                            patrol_low_start = None
+                    except Exception:
+                        pass
+                else:
+                    # aún sin delayed, no hay métrica
+                    pass
+            except Exception as exc:
+                logger.debug(f"motion error: {exc}")
             prev_frame = frame.copy() if hasattr(frame, "copy") else frame
 
-            # policy
+            # policy con motion_score
             try:
-                action = policy.update(agent_state, confirmed, unconfirmed, target, frame_t, diff_history=diff_history)
+                action = policy.update(agent_state, confirmed, unconfirmed, target, frame_t, diff_history=diff_history, motion_score=motion_score, motion_time_s=metrics_state.get("stuck_accum_s"))
             except Exception as e:
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
@@ -532,5 +594,8 @@ def run_agent_loop(
         "bursts": bursts,
         "stuck": stuck_events,
         "paused": paused_count,
+        "paused_time": paused_time,
         "dead_time": dead_time,
+        "max_patrol_stuck_racha": max_patrol_stuck_racha,
+        "e2e_times": e2e_times,
     }

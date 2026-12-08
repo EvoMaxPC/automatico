@@ -157,7 +157,8 @@ class Policy:
                 self._transition(StateName.PATROL)
 
         # Check reload condition: ammo_clip ==0 y no hay blanco cercano confirmado
-        if agent_state.ammo_clip == 0:
+        # fix: ammo_clip=None (GSI viejo/faltante) no debe disparar reload ni romper
+        if agent_state.ammo_clip is not None and agent_state.ammo_clip == 0:
             # si no hay blanco confirmado, ir a RELOAD
             if not confirmed_tracks:
                 self._transition(StateName.RELOAD)

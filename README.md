@@ -736,3 +736,39 @@ Log por frame en `runs/agent/<timestamp>/log.jsonl` (`t`, estado, nº dets cruda
 - Calibración sensible a cambios de sensibilidad/resolución/FOV.
 - `GetForegroundWindow` solo Windows; en Linux se asume CS2 al frente.
 - GSI heartbeat 10s: stale solo >15s, no 2s.
+
+## Experimentos
+
+Corre **N episodios consecutivos** en la **misma partida abierta** (no lanza ni reinicia el juego) para comparar configuraciones. Cada episodio es una ventana de tiempo con `run_agent_loop` reutilizado; entre episodios hay pausa con cuenta regresiva. Respeta **F10** (corta todo y guarda lo hecho, `completed=false`) y las pausas por ventana existentes. No lee memoria ni nada fuera de **GSI + captura + SendInput**.
+
+### Uso
+
+```bash
+# 3 episodios de 60s con pausa 5s (defaults)
+python -m cs2bot.main experiment --name baseline --episodes 3 --episode-seconds 60 --pause-seconds 5 --weights models/v1.pt --dry-run
+
+# override de config validado con pydantic (falla claro si la clave no existe)
+python -m cs2bot.main experiment --name gain04 --episodes 3 --set agent.aim_gain=0.4 --dry-run
+python -m cs2bot.main experiment --name gain06 --episodes 3 --set agent.aim_gain=0.6 --dry-run
+
+# comparar dos experimentos
+python -m cs2bot.main experiment-compare runs/experiments/gain04_20240101_120000 runs/experiments/gain06_20240101_121000
+# o guardar
+python -m cs2bot.main experiment-compare runs/experiments/gain04_* runs/experiments/gain06_* --output compare.md
+```
+
+**Salida** en `runs/experiments/<name>_<timestamp>/`:
+- `config_efectiva.yaml` (con overrides)
+- `episode_01/`, `episode_02/`... cada uno con `log.jsonl` y `resumen.txt` habituales
+- `episodes.csv` (una fila por episodio), `summary.json`, `report.md`
+
+**Métricas por episodio** (`episodes.csv` columnas):
+`episode, kills, deaths, assists, damage, shots, bursts, shots_per_kill, time_PATROL, time_ACQUIRE, time_ENGAGE, time_SEARCH, time_RELOAD, time_DEAD, time_STUCK_MANEUVER, episodes_PATROL, episodes_ACQUIRE, episodes_ENGAGE, episodes_SEARCH, episodes_RELOAD, episodes_DEAD, episodes_STUCK_MANEUVER, stuck, stuck_time, acquire_timeouts, paused, paused_time, dead_time, fps, median_err_x_engage, pct_engage_under_15, median_latency_e2e_ms`
+
+`kills/deaths/assists/damage` son **delta GSI** entre inicio y fin del episodio: se leen de `player.match_stats` (`kills`, `deaths`, `assists`) y `player.state.round_totaldmg` para daño (si el GSI no trae el campo, queda `null` y se documenta, no se inventa). La mayoría de partidas casuales exponen `kills/deaths/assists` pero **no** daño total, por lo que `damage` suele ser `null`.
+
+`summary.json` agrega por métrica `mean, std, min, max` sobre los episodios + metadatos (`weights`, hash corto git si hay, config efectiva, fecha, `completed`).
+
+**Comparación** (`experiment-compare`) lee dos carpetas, imprime tabla markdown `A | B | diff | diff%` de las medias; avisa si hay `<3` episodios por lado.
+
+> **Nota:** comparar `aim_gain 0.4` vs `0.6` solo tiene sentido con `>=3` episodios por lado, la varianza con 1-2 es muy alta.

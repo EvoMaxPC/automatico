@@ -378,7 +378,7 @@ def test_scenario_patrol_acquire_engage_search_patrol(tmp_path):
     fake_t = [0.0]
 
     def clock():
-        fake_t[0] += 0.01
+        fake_t[0] += 0.005
         return fake_t[0]
 
     # need calibration
@@ -388,19 +388,38 @@ def test_scenario_patrol_acquire_engage_search_patrol(tmp_path):
     orig_resolve = cs2bot.agent.calibration.resolve_counts_per_px
     cs2bot.agent.calibration.resolve_counts_per_px = lambda cfg: (0.1, 0.1)
 
-    result = run_agent_loop(
-        cfg=cfg,
-        capture=fake_cap,
-        detector=fake_det,
-        controller=fake_ctrl,
-        gsi_server=fake_gsi,
-        output_dir=out_dir,
-        seconds=0.5,
-        dry_run=True,
-        emergency=FakeEmergency(),
-        clock=clock,
-        focus_check=lambda: True,
-    )
+    # parchear CaptureThread para determinismo en tests (evita carrera real vs fake clock)
+    from cs2bot.agent.runner import run_agent_loop as _ral
+    import cs2bot.agent.runner as runner_mod
+    orig_ct = runner_mod.CaptureThread
+    class _FakeCT:
+        def __init__(self, cap, clock=None):
+            self.cap=cap; self.clk=clock or (lambda: 0); self.fid=0
+        def start(self): pass
+        def stop(self): pass
+        def get_latest(self):
+            try:
+                f=self.cap.grab()
+            except Exception:
+                return None
+            t=self.clk(); self.fid+=1; return f,t,self.fid
+    runner_mod.CaptureThread=_FakeCT
+    try:
+        result = run_agent_loop(
+            cfg=cfg,
+            capture=fake_cap,
+            detector=fake_det,
+            controller=fake_ctrl,
+            gsi_server=fake_gsi,
+            output_dir=out_dir,
+            seconds=1.5,
+            dry_run=True,
+            emergency=FakeEmergency(),
+            clock=clock,
+            focus_check=lambda: True,
+        )
+    finally:
+        runner_mod.CaptureThread=orig_ct
     cs2bot.agent.calibration.resolve_counts_per_px = orig_resolve
 
     # check log has all states

@@ -369,6 +369,217 @@ def run(
             pass
 
 
+@app.command("experiment")
+def experiment(
+    name: str = typer.Option("exp", "--name", help="Nombre base del experimento"),
+    episodes: int = typer.Option(3, "--episodes", min=1, help="Cantidad de episodios"),
+    episode_seconds: float = typer.Option(60, "--episode-seconds", min=1, help="Segundos por episodio"),
+    pause_seconds: float = typer.Option(5, "--pause-seconds", min=0, help="Pausa entre episodios (cuenta regresiva)"),
+    weights: Path = typer.Option(Path("models/v1.pt"), "--weights", help="Ruta a modelo YOLO"),
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    device: str = typer.Option("auto", "--device", help="Dispositivo: auto, cpu, 0"),
+    no_fire: bool = typer.Option(False, "--no-fire", help="No disparar"),
+    dry_run: bool = typer.Option(False, "--dry-run", help="No envía entrada, solo loguea"),
+    set_opt: list[str] = typer.Option(None, "--set", help="Override config clave=valor (repetible, ej. --set agent.aim_gain=0.5)"),
+) -> None:
+    """Corre N episodios seguidos en la misma partida y mide resultados."""
+    # lógica en módulo nuevo para no agrandar main.py
+    try:
+        from cs2bot.experiment.runner import apply_set_overrides, run_experiment
+    except Exception as exc:
+        typer.secho(f"Error cargando experimento: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    cfg = _load(config_path)
+    # aplicar overrides con validación
+    if set_opt:
+        try:
+            cfg = apply_set_overrides(cfg, set_opt)
+        except ValueError as exc:
+            typer.secho(f"Error en --set: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+
+    try:
+        assert_safe_environment(cfg)
+    except SafetyError as exc:
+        typer.secho(f"FALLO DE SEGURIDAD: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    # chequeo calibración
+    from cs2bot.agent.calibration import resolve_counts_per_px
+    cpx, cpy = resolve_counts_per_px(cfg.agent)
+    if (cpx is None or cpy is None) and not dry_run:
+        typer.secho("Falta calibración: counts_per_px null y no hay runs/calibration.json. Ejecutá agent-calibrate", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # init heavy deps
+    from cs2bot.control.emergency import EmergencyStop
+    from cs2bot.control.controller import build_controller
+    from cs2bot.capture.screen import ScreenCapture
+    from cs2bot.vision.detector import UltralyticsBackend, Detector
+
+    try:
+        emergency = EmergencyStop(cfg.input.emergency_key)
+        emergency.start()
+    except Exception as exc:
+        typer.secho(f"Error emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
+    gsi_server = None
+    try:
+        from cs2bot.gsi.server import GSIServer
+        gsi_server = GSIServer(cfg)
+        gsi_server.start()
+        typer.echo(f"GSI escuchando en http://{cfg.gsi.host}:{gsi_server.port}")
+    except Exception as exc:
+        typer.secho(f"Error GSI: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    try:
+        capture = ScreenCapture(cfg)
+    except Exception as exc:
+        typer.secho(f"Error captura: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    try:
+        resolved = _resolve_device(device)
+    except Exception:
+        resolved = device
+    try:
+        backend = UltralyticsBackend(weights=str(weights), conf=cfg.agent.conf_acquire, device=resolved)
+        detector = Detector(backend)
+    except Exception as exc:
+        typer.secho(f"Error detector: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    try:
+        controller = build_controller(cfg, dry_run=dry_run, require_focus=True)
+    except Exception as exc:
+        typer.secho(f"Error controller: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+
+    output_base = PROJECT_ROOT / cfg.experiment.output_dir / "experiments"
+    output_base.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"Experimento '{name}' {episodes}x{episode_seconds}s (pausa {pause_seconds}s) -> {output_base}")
+
+    try:
+        summary = run_experiment(
+            cfg=cfg,
+            capture=capture,
+            detector=detector,
+            controller=controller,
+            gsi_server=gsi_server,
+            output_base=output_base,
+            name=name,
+            episodes=episodes,
+            episode_seconds=episode_seconds,
+            pause_seconds=pause_seconds,
+            weights_path=weights,
+            emergency=emergency,
+            no_fire=no_fire,
+            dry_run=dry_run,
+            set_overrides=set_opt,
+            device=resolved,
+        )
+        exp_dir_name = f"{name}_{summary['meta']['timestamp']}" if "meta" in summary else name
+        # buscar exp_dir real (el que creó run_experiment)
+        # run_experiment ya creó carpeta, informamos
+        typer.echo(f"Experimento terminado. Resumen en {output_base}/{exp_dir_name}")
+        if not summary.get("meta", {}).get("completed", True):
+            typer.secho("Experimento cortado por F10 (incompleto).", fg=typer.colors.YELLOW)
+    except KeyboardInterrupt:
+        typer.echo("Interrumpido Ctrl+C")
+    except Exception as exc:
+        typer.secho(f"Error en experimento: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+        try:
+            controller._emergency.stop()
+        except Exception:
+            pass
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+
+
+@app.command("experiment-compare")
+def experiment_compare(
+    run_a: Path = typer.Argument(..., help="Carpeta experimento A (runs/experiments/... )"),
+    run_b: Path = typer.Argument(..., help="Carpeta experimento B"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Archivo markdown de salida (default stdout)"),
+) -> None:
+    """Compara dos experimentos y escribe tabla markdown."""
+    try:
+        from cs2bot.experiment.report import compare_summaries
+    except Exception as exc:
+        typer.secho(f"Error cargando compare: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    if not Path(run_a).exists():
+        typer.secho(f"No existe {run_a}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if not Path(run_b).exists():
+        typer.secho(f"No existe {run_b}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    md = compare_summaries(Path(run_a), Path(run_b))
+    if output:
+        try:
+            Path(output).write_text(md, encoding="utf-8")
+            typer.echo(f"Comparación escrita en {output}")
+        except Exception as exc:
+            typer.secho(f"Error escribiendo {output}: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+    typer.echo(md)
+
+
 @app.command("gsi-cfg")
 def gsi_cfg(
     config_path: Path = typer.Option(
