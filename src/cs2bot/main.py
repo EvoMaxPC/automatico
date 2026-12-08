@@ -1542,6 +1542,16 @@ def dataset_prepare(
     if dry_run:
         typer.echo(f"[dry-run] revisadas: {result['reviewed']}  bloques: {result['blocks']}")
         typer.echo(f"  train: {result['train']}  val: {result['val']}  (val_blocks {result['val_blocks']})")
+        if result.get("train_boxes_per_class") is not None:
+            tb = result["train_boxes_per_class"]
+            vb = result["val_boxes_per_class"]
+            if classes == "single":
+                typer.echo(f"  train cajas: player={tb.get(0,0)}")
+                typer.echo(f"  val cajas:   player={vb.get(0,0)}")
+            else:
+                typer.echo(f"  train cajas: ct={tb.get(0,0)} t={tb.get(1,0)} (total {sum(tb.values())})")
+                typer.echo(f"  val cajas:   ct={vb.get(0,0)} t={vb.get(1,0)} (total {sum(vb.values())})")
+            typer.echo(f"  duplicadas eliminadas (IoU>0.9): {result.get('dedup_removed',0)}")
         if result.get("warnings"):
             for w in result["warnings"]:
                 typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)
@@ -1554,8 +1564,20 @@ def dataset_prepare(
     typer.echo(f"Dataset creado en {p_out}")
     typer.echo(f"  train: {result['train']}  val: {result['val']}  bloques: {result['blocks']}")
     typer.echo(f"  dataset.yaml: {p_out / 'dataset.yaml'}")
-    if result.get("dedup_removed"):
-        typer.echo(f"  duplicadas eliminadas (IoU>0.9): {result['dedup_removed']}")
+    typer.echo(f"  duplicadas eliminadas (IoU>0.9): {result.get('dedup_removed',0)}")
+    if result.get("train_on_disk") is not None:
+        typer.echo(f"  en disco train: {result['train_on_disk']} img / {result['train_labels_on_disk']} lbl")
+        typer.echo(f"  en disco val:   {result['val_on_disk']} img / {result['val_labels_on_disk']} lbl")
+        typer.echo(f"  verificación: train/val sin solapamiento, imágenes==etiquetas ✓")
+    if result.get("train_boxes_per_class") is not None:
+        tb = result["train_boxes_per_class"]
+        vb = result["val_boxes_per_class"]
+        if classes == "single":
+            typer.echo(f"  train cajas: player={tb.get(0,0)}")
+            typer.echo(f"  val cajas:   player={vb.get(0,0)}")
+        else:
+            typer.echo(f"  train cajas: ct={tb.get(0,0)} t={tb.get(1,0)}")
+            typer.echo(f"  val cajas:   ct={vb.get(0,0)} t={vb.get(1,0)}")
     if result.get("warnings"):
         for w in result["warnings"]:
             typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)

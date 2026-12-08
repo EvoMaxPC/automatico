@@ -100,9 +100,19 @@ def test_dataset_prepare_reject_out_not_empty(tmp_path):
     (out / "existing.txt").write_text("hola", encoding="utf-8")
     with pytest.raises(FileExistsError):
         prepare_dataset(src, out, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=False)
-    # con force sí
-    result = prepare_dataset(src, out, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=True)
-    assert result["created"] is True
+    # con force sobre carpeta sin dataset.yaml debe rechazar
+    with pytest.raises(FileExistsError, match="dataset.yaml"):
+        prepare_dataset(src, out, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=True)
+    # con force sí pero con dataset.yaml previo
+    out2 = tmp_path / "out3b"
+    result_ok = prepare_dataset(src, out2, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=False)
+    assert result_ok["created"] is True
+    (out2 / "images" / "train" / "viejo.jpg").write_text("viejo", encoding="utf-8")
+    assert (out2 / "images" / "train" / "viejo.jpg").exists()
+    result2 = prepare_dataset(src, out2, val_fraction=0.2, block_size=5, seed=0, dry_run=False, force=True)
+    assert result2["created"] is True
+    assert not (out2 / "images" / "train" / "viejo.jpg").exists()
+    assert (out2 / "dataset.yaml").exists()
 
 def test_dataset_prepare_val_not_empty_when_ge2_blocks(tmp_path):
     src = tmp_path / "src4"

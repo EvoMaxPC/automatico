@@ -16,7 +16,6 @@ from cs2bot.vision.classes import CLASS_NAMES
 
 def _iou_box(a: Box, b: Box) -> float:
     """IoU entre dos cajas normalizadas (cx,cy,w,h)."""
-    # Convertir a x1,y1,x2,y2
     ax1 = a.cx - a.w / 2.0
     ay1 = a.cy - a.h / 2.0
     ax2 = a.cx + a.w / 2.0
@@ -44,8 +43,6 @@ def _deduplicate_boxes(boxes: list[Box], iou_thresh: float = 0.9) -> tuple[list[
     """Elimina duplicados con IoU > thresh. Devuelve (filtradas, eliminadas)."""
     if len(boxes) <= 1:
         return boxes, 0
-    # Ordenar para determinismo: por clase y posición
-    # Mantener orden original pero chequear duplicados
     kept: list[Box] = []
     removed = 0
     for b in boxes:
@@ -61,14 +58,53 @@ def _deduplicate_boxes(boxes: list[Box], iou_thresh: float = 0.9) -> tuple[list[
     return kept, removed
 
 
+def _dest_stem(img: Path, src: Path) -> str:
+    """Nombre destino prefijado con sesión: <carpeta_sesion>_<stem>."""
+    try:
+        rel = img.parent.relative_to(src)
+        prefix = "_".join(rel.parts)
+    except Exception:
+        try:
+            rel = img.parent.resolve().relative_to(src.resolve())
+            prefix = "_".join(rel.parts)
+        except Exception:
+            prefix = img.parent.name if img.parent != src else ""
+    if prefix:
+        return f"{prefix}_{img.stem}"
+    return img.stem
+
+
+def _compute_split_boxes(images: list[Path], classes: str) -> tuple[dict[int, int], int]:
+    """Cuenta cajas por clase para un split, aplicando unificación/dedup si single."""
+    if classes == "single":
+        boxes_per_class: dict[int, int] = {0: 0}
+    else:
+        boxes_per_class = {i: 0 for i in range(len(CLASS_NAMES))}
+        if 0 not in boxes_per_class:
+            boxes_per_class[0] = 0
+        if 1 not in boxes_per_class:
+            boxes_per_class[1] = 0
+    dedup_removed = 0
+    for img in images:
+        lp = img.with_suffix(".txt")
+        if not lp.exists():
+            continue
+        text = lp.read_text(encoding="utf-8")
+        boxes = parse_label_text(text)
+        if classes == "single":
+            unified = [Box(cls=0, cx=b.cx, cy=b.cy, w=b.w, h=b.h) for b in boxes]
+            filtered, removed = _deduplicate_boxes(unified, iou_thresh=0.9)
+            dedup_removed += removed
+            for b in filtered:
+                boxes_per_class[0] = boxes_per_class.get(0, 0) + 1
+        else:
+            for b in boxes:
+                boxes_per_class[b.cls] = boxes_per_class.get(b.cls, 0) + 1
+    return boxes_per_class, dedup_removed
+
+
 def _group_into_blocks(reviewed: list[Path], block_size: int) -> list[list[Path]]:
     """Agrupa imágenes revisadas consecutivas por sesión en bloques."""
-    # Primero agrupar por sesión: directorio padre de las imágenes (la carpeta de sesión)
-    # Asumimos que cada sesión es un directorio distinto bajo src, ej data/frames/20240101_120000/
-    # Si hay múltiples sesiones, agrupamos por directorio y ordenamos dentro.
-    # Para simplificar, ordenamos todas las revisadas y luego cortamos en bloques de block_size,
-    # pero asegurando que bloques no crucen sesiones? El spec dice "Agrupá frames consecutivos de cada sesión en bloques"
-    # Entonces debemos agrupar por sesión primero.
     from collections import defaultdict
 
     by_session: dict[Path, list[Path]] = defaultdict(list)
@@ -99,10 +135,8 @@ def prepare_dataset(
     src = Path(src)
     out = Path(out)
 
-    # Validar src
     info = scan_dataset(src)
     if info["errors"]:
-        # No crear nada, devolver errores
         return {"errors": info["errors"], "created": False}
 
     reviewed = sorted(info["reviewed"])
@@ -112,26 +146,34 @@ def prepare_dataset(
     if classes not in ("two", "single"):
         raise ValueError(f"classes debe ser 'two' o 'single', recibido '{classes}'")
 
-    # Chequear out no vacío salvo --force
-    if out.exists() and any(out.iterdir()) and not force and not dry_run:
-        raise FileExistsError(f"Salida {out} ya existe y no está vacía (usá --force)")
-
     assert_not_steamapps(out)
 
-    # Agrupar en bloques
+    # --force: solo si out ya es dataset previo (contiene dataset.yaml)
+    if out.exists() and any(out.iterdir()):
+        if not force and not dry_run:
+            raise FileExistsError(f"Salida {out} ya existe y no está vacía (usá --force)")
+        if force and not dry_run:
+            ds_yaml = out / "dataset.yaml"
+            if not ds_yaml.is_file():
+                raise FileExistsError(
+                    f"Salida {out} ya existe y no contiene dataset.yaml (no es un dataset previo). "
+                    f"Borrado rechazado para evitar pérdida de datos. Eliminá manualmente o elegí otro --out."
+                )
+            for p in [out / "images", out / "labels"]:
+                if p.exists():
+                    shutil.rmtree(p)
+            if ds_yaml.exists():
+                ds_yaml.unlink()
+
     blocks = _group_into_blocks(reviewed, block_size)
     if not blocks:
         return {"errors": ["No se pudieron formar bloques"], "created": False}
 
-    # Garantizar val no vacío si hay al menos 2 bloques
-    # Asignación determinista con seed
     rng = random.Random(seed)
-    # Para determinismo, barajar índices
     indices = list(range(len(blocks)))
     rng.shuffle(indices)
 
     num_val = int(len(blocks) * val_fraction)
-    # Garantizar al menos 1 bloque en val si hay >=2 bloques y val_fraction>0, y al menos 1 en train
     if len(blocks) >= 2:
         if num_val == 0 and val_fraction > 0:
             num_val = 1
@@ -145,6 +187,21 @@ def prepare_dataset(
     train_images = [img for block in train_blocks for img in block]
     val_images = [img for block in val_blocks for img in block]
 
+    # Detección de colisiones de nombres prefijados (antes de escribir)
+    seen: dict[str, Path] = {}
+    for img in train_images + val_images:
+        stem = _dest_stem(img, src)
+        if stem in seen:
+            raise ValueError(
+                f"Colisión de nombres de destino: '{stem}' generado desde '{seen[stem]}' y '{img}'. "
+                f"Dos imágenes distintas colisionan tras prefijar con sesión."
+            )
+        seen[stem] = img
+
+    train_boxes_per_class, train_dedup = _compute_split_boxes(train_images, classes)
+    val_boxes_per_class, val_dedup = _compute_split_boxes(val_images, classes)
+    dedup_total = train_dedup + val_dedup
+
     if dry_run:
         return {
             "train": len(train_images),
@@ -156,34 +213,45 @@ def prepare_dataset(
             "errors": [],
             "created": False,
             "warnings": info.get("warnings", []),
+            "classes": classes,
+            "dedup_removed": dedup_total,
+            "train_boxes_per_class": train_boxes_per_class,
+            "val_boxes_per_class": val_boxes_per_class,
+            "train_dedup": train_dedup,
+            "val_dedup": val_dedup,
         }
 
-    # Crear estructura out
     (out / "images" / "train").mkdir(parents=True, exist_ok=True)
     (out / "images" / "val").mkdir(parents=True, exist_ok=True)
     (out / "labels" / "train").mkdir(parents=True, exist_ok=True)
     (out / "labels" / "val").mkdir(parents=True, exist_ok=True)
 
-    dedup_total = 0
+    dedup_written = 0
 
     def copy_set(images: list[Path], split: str):
-        nonlocal dedup_total
+        nonlocal dedup_written
+        seen_in_split: set[str] = set()
         for img in images:
-            # Copiar imagen
-            dest_img = out / "images" / split / img.name
+            dest_stem = _dest_stem(img, src)
+            if dest_stem in seen_in_split:
+                raise ValueError(f"Colisión de nombres de destino en {split}: '{dest_stem}'")
+            seen_in_split.add(dest_stem)
+            dest_img = out / "images" / split / f"{dest_stem}{img.suffix}"
+            dest_lbl = out / "labels" / split / f"{dest_stem}.txt"
+            if dest_img.exists() or dest_lbl.exists():
+                raise FileExistsError(
+                    f"Colisión: destino ya existe '{dest_img}' o '{dest_lbl}' al copiar '{img}'. "
+                    f"No se sobrescribe en silencio."
+                )
             shutil.copy2(str(img), str(dest_img))
-            # Copiar label con posible conversión a single
             lp = img.with_suffix(".txt")
-            dest_lbl = out / "labels" / split / (img.stem + ".txt")
             if lp.exists():
                 if classes == "single":
                     text = lp.read_text(encoding="utf-8")
                     boxes = parse_label_text(text)
-                    # Unificar a clase 0
                     unified = [Box(cls=0, cx=b.cx, cy=b.cy, w=b.w, h=b.h) for b in boxes]
-                    # Deduplicar IoU >0.9
                     filtered, removed = _deduplicate_boxes(unified, iou_thresh=0.9)
-                    dedup_total += removed
+                    dedup_written += removed
                     dest_lbl.write_text(serialize_boxes(filtered), encoding="utf-8", newline="\n")
                 else:
                     shutil.copy2(str(lp), str(dest_lbl))
@@ -193,7 +261,6 @@ def prepare_dataset(
     copy_set(train_images, "train")
     copy_set(val_images, "val")
 
-    # Escribir dataset.yaml
     if classes == "single":
         names = {0: "player"}
         nc = 1
@@ -207,9 +274,48 @@ def prepare_dataset(
         "names": names,
         "nc": nc,
     }
-    # Usar yaml safe_dump
     with open(out / "dataset.yaml", "w", encoding="utf-8", newline="\n") as f:
         yaml.safe_dump(yaml_content, f, sort_keys=False, allow_unicode=True)
+
+    train_img_disk = list((out / "images" / "train").glob("*"))
+    train_lbl_disk = list((out / "labels" / "train").glob("*"))
+    val_img_disk = list((out / "images" / "val").glob("*"))
+    val_lbl_disk = list((out / "labels" / "val").glob("*"))
+
+    train_img_disk = [p for p in train_img_disk if p.is_file()]
+    train_lbl_disk = [p for p in train_lbl_disk if p.is_file()]
+    val_img_disk = [p for p in val_img_disk if p.is_file()]
+    val_lbl_disk = [p for p in val_lbl_disk if p.is_file()]
+
+    if len(train_img_disk) != len(train_images):
+        raise RuntimeError(
+            f"Verificación falló: train imágenes en disco {len(train_img_disk)} != esperado {len(train_images)}"
+        )
+    if len(train_lbl_disk) != len(train_images):
+        raise RuntimeError(
+            f"Verificación falló: train etiquetas en disco {len(train_lbl_disk)} != esperado {len(train_images)}"
+        )
+    if len(val_img_disk) != len(val_images):
+        raise RuntimeError(
+            f"Verificación falló: val imágenes en disco {len(val_img_disk)} != esperado {len(val_images)}"
+        )
+    if len(val_lbl_disk) != len(val_images):
+        raise RuntimeError(
+            f"Verificación falló: val etiquetas en disco {len(val_lbl_disk)} != esperado {len(val_images)}"
+        )
+
+    train_stems = {p.stem for p in train_img_disk}
+    val_stems = {p.stem for p in val_img_disk}
+    overlap = train_stems & val_stems
+    if overlap:
+        raise RuntimeError(f"Verificación falló: nombres duplicados entre train y val: {sorted(list(overlap))[:10]}")
+
+    train_lbl_stems = {p.stem for p in train_lbl_disk}
+    val_lbl_stems = {p.stem for p in val_lbl_disk}
+    if train_stems != train_lbl_stems:
+        raise RuntimeError(f"Verificación falló: train imágenes y etiquetas no coinciden en nombres")
+    if val_stems != val_lbl_stems:
+        raise RuntimeError(f"Verificación falló: val imágenes y etiquetas no coinciden en nombres")
 
     return {
         "train": len(train_images),
@@ -222,6 +328,12 @@ def prepare_dataset(
         "created": True,
         "warnings": info.get("warnings", []),
         "out": str(out),
-        "dedup_removed": dedup_total,
+        "dedup_removed": dedup_written,
         "classes": classes,
+        "train_boxes_per_class": train_boxes_per_class,
+        "val_boxes_per_class": val_boxes_per_class,
+        "train_on_disk": len(train_img_disk),
+        "val_on_disk": len(val_img_disk),
+        "train_labels_on_disk": len(train_lbl_disk),
+        "val_labels_on_disk": len(val_lbl_disk),
     }

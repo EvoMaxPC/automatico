@@ -48,18 +48,16 @@ def test_single_unifies_to_class_zero(tmp_path):
 def test_two_no_cambia(tmp_path):
     src = tmp_path / "src"
     _make_session_with_mixed_classes(src / "sess", n=6)
-    # guardar originales para comparar
-    orig_texts = {p.name: p.read_text(encoding="utf-8") for p in (src / "sess").glob("*.txt")}
+    orig_contents = [p.read_text(encoding="utf-8") for p in (src / "sess").glob("*.txt")]
     out = tmp_path / "out_two"
     result = prepare_dataset(src, out, val_fraction=0.2, block_size=2, seed=0, dry_run=False, force=False, classes="two")
     assert result["created"] is True
     assert result["classes"] == "two"
     assert result["dedup_removed"] == 0  # two no deduplica
-    # Cada label destino debe coincidir exactamente con origen (copia)
     for lbl in _read_out_labels(out):
-        orig = orig_texts[lbl.name]
         dest = lbl.read_text(encoding="utf-8")
-        assert dest == orig, f"{lbl.name} modificado en modo two"
+        assert dest in orig_contents, f"{lbl.name} contenido no coincide con ningún origen: {dest}"
+        assert lbl.name.startswith("sess_"), f"nombre no prefijado: {lbl.name}"
 
 def test_yaml_single_one_class(tmp_path):
     src = tmp_path / "src"
@@ -104,14 +102,14 @@ def test_dedup_iou_single(tmp_path):
     out = tmp_path / "out"
     result = prepare_dataset(src, out, val_fraction=0.5, block_size=1, seed=0, dry_run=False, force=False, classes="single")
     assert result["dedup_removed"] == 1, f"Debe eliminar 1 duplicada, got {result['dedup_removed']}"
-    # Verificar que el label destino de frame_000000 tiene solo 1 caja
     dest_labels = list((out / "labels" / "train").glob("*.txt")) + list((out / "labels" / "val").glob("*.txt"))
     found = None
     for p in dest_labels:
-        if p.name == "frame_000000.txt":
+        if "frame_000000" in p.name:
             found = p
             break
     assert found is not None
+    assert found.name == "sess_frame_000000.txt"
     boxes = parse_label_text(found.read_text(encoding="utf-8"))
     assert len(boxes) == 1
     assert boxes[0].cls == 0
