@@ -1437,8 +1437,12 @@ def label(
 @app.command("dataset-stats")
 def dataset_stats(
     src: Path = typer.Option(..., "--src", help="Carpeta raíz con imágenes (recursivo)."),
+    classes: str = typer.Option("two", "--classes", help="Modo de clases: two (ct/t) o single (player)."),
 ) -> None:
     """Muestra estadísticas del dataset etiquetado."""
+    if classes not in ("two", "single"):
+        typer.secho(f"Valor invalido para --classes: '{classes}'. Validos: two, single", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
     p = Path(src)
     if not p.exists():
         typer.secho(f"No existe: {p}", fg=typer.colors.RED, err=True)
@@ -1451,7 +1455,7 @@ def dataset_stats(
         typer.secho(f"Error al cargar dataset: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
-    info = stats_fn(p)
+    info = stats_fn(p, classes=classes)
     if info["errors"]:
         typer.secho("Errores de validación:", fg=typer.colors.RED, err=True)
         for e in info["errors"]:
@@ -1466,6 +1470,9 @@ def dataset_stats(
     typer.echo(f"Cajas totales: {info['total_boxes']}")
     for cid, cnt in info["boxes_per_class"].items():
         typer.echo(f"  {CLASS_NAMES[cid]} ({cid}): {cnt}")
+    if classes == "single":
+        player_total = info.get("player_total", sum(info["boxes_per_class"].values()))
+        typer.echo(f"  player (unificado): {player_total}")
 
     if info["warnings"]:
         typer.secho("Avisos:", fg=typer.colors.YELLOW)
@@ -1484,8 +1491,12 @@ def dataset_prepare(
     seed: int = typer.Option(0, "--seed", help="Seed para split determinista."),
     dry_run: bool = typer.Option(False, "--dry-run", help="Solo mostrar, no escribir."),
     force: bool = typer.Option(False, "--force", help="Sobrescribir salida si existe."),
+    classes: str = typer.Option("two", "--classes", help="Modo de clases: two (ct/t) o single (player)."),
 ) -> None:
     """Prepara dataset YOLO con split por bloques."""
+    if classes not in ("two", "single"):
+        typer.secho(f"Valor invalido para --classes: '{classes}'. Validos: two, single", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=2)
     p_src = Path(src)
     p_out = Path(out)
 
@@ -1510,7 +1521,7 @@ def dataset_prepare(
 
     try:
         result = prepare_dataset(
-            p_src, p_out, val_fraction=val_fraction, block_size=block_size, seed=seed, dry_run=dry_run, force=force
+            p_src, p_out, val_fraction=val_fraction, block_size=block_size, seed=seed, dry_run=dry_run, force=force, classes=classes
         )
     except FileExistsError as exc:
         typer.secho(str(exc), fg=typer.colors.RED, err=True)
@@ -1543,6 +1554,8 @@ def dataset_prepare(
     typer.echo(f"Dataset creado en {p_out}")
     typer.echo(f"  train: {result['train']}  val: {result['val']}  bloques: {result['blocks']}")
     typer.echo(f"  dataset.yaml: {p_out / 'dataset.yaml'}")
+    if result.get("dedup_removed"):
+        typer.echo(f"  duplicadas eliminadas (IoU>0.9): {result['dedup_removed']}")
     if result.get("warnings"):
         for w in result["warnings"]:
             typer.secho(f"Aviso: {w}", fg=typer.colors.YELLOW)
@@ -1838,7 +1851,7 @@ def detector_predict(
         typer.secho(f"Error al cargar modelo: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
-    # Colores
+    # Colores: dinámico para 1 o 2 clases (player o ct/t)
     COLORS = {0: (255, 0, 0), 1: (0, 128, 255)}
 
     summary_path = out / "predictions.jsonl"

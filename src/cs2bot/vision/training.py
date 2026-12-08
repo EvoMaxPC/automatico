@@ -139,19 +139,17 @@ def preflight_dataset(data_yaml: str | Path) -> list[str]:
         if label == "val" and len(imgs) < 20:
             msgs.append(f"aviso: val tiene menos de 20 imágenes ({len(imgs)})")
 
-    # Verificar names coincide con CLASS_NAMES
+    # Verificar names coincide con CLASS_NAMES o single "player"
     names = data.get("names")
     if names is not None:
-        # names puede ser dict {0: "ct", 1:"t"} o lista ["ct","t"]
-        expected = list(CLASS_NAMES)
+        # names puede ser dict {0: "ct", 1:"t"} o {0:"player"} o lista ["ct","t"]
+        valid_two = list(CLASS_NAMES)  # ["ct","t"]
+        valid_single = ["player"]
         actual: list[str] = []
         if isinstance(names, dict):
-            # ordenar por clave
             try:
                 actual = [names[i] for i in sorted(int(k) for k in names.keys())]
-                # si claves son int ya
-                if len(actual) != len(expected):
-                    # intentar con claves int directas
+                if len(actual) != len(valid_two) and len(actual) != len(valid_single):
                     actual = [names[k] for k in sorted(names.keys())]
             except Exception:
                 actual = list(names.values())
@@ -159,8 +157,8 @@ def preflight_dataset(data_yaml: str | Path) -> list[str]:
             actual = list(names)
         else:
             actual = []
-        if actual != expected:
-            msgs.append(f"error: names {actual} no coincide con {expected}")
+        if actual not in (valid_two, valid_single):
+            msgs.append(f"error: names {actual} no coincide con {valid_two} ni {valid_single}")
 
     return msgs
 

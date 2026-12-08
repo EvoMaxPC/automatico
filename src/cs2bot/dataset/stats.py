@@ -61,7 +61,7 @@ def scan_dataset(src: Path) -> dict:
     }
 
 
-def dataset_stats(src: Path | str) -> dict:
+def dataset_stats(src: Path | str, classes: str = "two") -> dict:
     """Genera stats y warnings."""
     info = scan_dataset(Path(src))
     warnings: list[str] = []
@@ -75,4 +75,7 @@ def dataset_stats(src: Path | str) -> dict:
         if pct_empty > 70:
             warnings.append(f"Más de 70% de imágenes vacías ({pct_empty:.1f}%)")
     info["warnings"] = warnings
+    if classes == "single":
+        # Total unificado como player
+        info["player_total"] = sum(info["boxes_per_class"].values())
     return info

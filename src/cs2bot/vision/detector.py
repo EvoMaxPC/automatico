@@ -54,13 +54,34 @@ class DetectorBackend(Protocol):
         ...
 
 
-def yolo_results_to_detections(results) -> list[Detection]:
+def _resolve_name(cls_id: int, names=None) -> str:
+    """Resuelve nombre de clase desde names (dict/list) o CLASS_NAMES."""
+    if names is not None:
+        if isinstance(names, dict):
+            # claves pueden ser int o str
+            if cls_id in names:
+                return str(names[cls_id])
+            if str(cls_id) in names:
+                return str(names[str(cls_id)])
+            return str(cls_id)
+        if isinstance(names, (list, tuple)):
+            if 0 <= cls_id < len(names):
+                return str(names[cls_id])
+            return str(cls_id)
+    # fallback a CLASS_NAMES
+    if 0 <= cls_id < len(CLASS_NAMES):
+        return CLASS_NAMES[cls_id]
+    return str(cls_id)
+
+
+def yolo_results_to_detections(results, names=None) -> list[Detection]:
     """Convierte resultados de ultralytics YOLO a Detection.
 
     Función pura testeable con objetos falsos que tengan estructura similar a:
     results[0].boxes con atributos cls, conf, xyxy (o iterables).
     Cada box debe exponer .cls, .conf, .xyxy con valores escalares/vectores.
     Soporta tanto tensores torch como numpy.
+    Si results[0] tiene .names o se pasa names explícito, se usa para resolver nombres.
     """
     detections: list[Detection] = []
     if results is None:
@@ -85,6 +106,14 @@ def yolo_results_to_detections(results) -> list[Detection]:
             xyxy_all = getattr(boxes, "xyxy", None)
             cls_all = getattr(boxes, "cls", None)
             conf_all = getattr(boxes, "conf", None)
+            # Intentar inferir names desde results si no se pasaron
+            effective_names = names
+            if effective_names is None:
+                # Buscar en primer resultado
+                for r in results:
+                    if hasattr(r, "names") and getattr(r, "names"):
+                        effective_names = getattr(r, "names")
+                        break
             # Si son tensores/vectores y podemos iterar por índice, usamos eso
             if xyxy_all is not None and cls_all is not None and conf_all is not None:
                 try:
@@ -103,7 +132,7 @@ def yolo_results_to_detections(results) -> list[Detection]:
                             cf = float(conf_all[i].item() if hasattr(conf_all[i], "item") else float(conf_all[i]))
                         except Exception:
                             continue
-                        name = CLASS_NAMES[c] if 0 <= c < len(CLASS_NAMES) else str(c)
+                        name = _resolve_name(c, effective_names)
                         detections.append(Detection(cls=c, name=name, conf=cf, x1=x1, y1=y1, x2=x2, y2=y2))
                     continue
                 except Exception:
@@ -156,7 +185,14 @@ def yolo_results_to_detections(results) -> list[Detection]:
                             pass
                     c = int(cls_v)
                     cf = float(conf_v)
-                    name = CLASS_NAMES[c] if 0 <= c < len(CLASS_NAMES) else str(c)
+                    # Inferir names si no se pasó
+                    effective_names = names
+                    if effective_names is None:
+                        for r in results:
+                            if hasattr(r, "names") and getattr(r, "names"):
+                                effective_names = getattr(r, "names")
+                                break
+                    name = _resolve_name(c, effective_names)
                     detections.append(Detection(cls=c, name=name, conf=cf, x1=x1, y1=y1, x2=x2, y2=y2))
                 except Exception:
                     continue
@@ -166,7 +202,7 @@ def yolo_results_to_detections(results) -> list[Detection]:
 
 
 # Alternativa simple para tests con objetos falsos que tienen .cls,.conf,.xyxy directos
-def parse_boxes_to_detections(boxes) -> list[Detection]:
+def parse_boxes_to_detections(boxes, names=None) -> list[Detection]:
     """Helper para convertir lista de boxes falsos con atributos simples."""
     out: list[Detection] = []
     for b in boxes:
@@ -175,7 +211,7 @@ def parse_boxes_to_detections(boxes) -> list[Detection]:
             cls = b.cls if hasattr(b, "cls") else b["cls"]
             conf = b.conf if hasattr(b, "conf") else b["conf"]
             c = int(cls)
-            name = CLASS_NAMES[c] if 0 <= c < len(CLASS_NAMES) else str(c)
+            name = _resolve_name(c, names)
             out.append(Detection(cls=c, name=name, conf=float(conf), x1=float(x1), y1=float(y1), x2=float(x2), y2=float(y2)))
         except Exception:
             continue
@@ -230,7 +266,13 @@ class UltralyticsBackend:
         results = model.predict(
             frame_bgr, verbose=False, conf=self.conf, iou=self.iou, imgsz=self.imgsz, device=device
         )
-        return yolo_results_to_detections(results)
+        names = getattr(model, "names", None)
+        if names is None:
+            for r in results or []:
+                if hasattr(r, "names") and getattr(r, "names"):
+                    names = getattr(r, "names")
+                    break
+        return yolo_results_to_detections(results, names=names)
 
 
 class Detector:
