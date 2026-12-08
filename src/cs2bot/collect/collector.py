@@ -111,7 +111,6 @@ def collect_loop(
     skipped_gsi = 0
     last_progress = start_time
     gsi_warned = False
-    gsi_first_seen = None
 
     # Para gsi warning tracking
     gsi_start = start_time
@@ -132,7 +131,7 @@ def collect_loop(
             if use_gsi and not gsi_warned:
                 if gsi_server is not None:
                     if gsi_server.latest() is not None:
-                        gsi_first_seen = now
+                        pass
                     elif now - gsi_start > 10.0:
                         # Avisar una vez
                         gsi_warned = True
@@ -141,7 +140,7 @@ def collect_loop(
 
             try:
                 frame = capture.grab()
-            except Exception as exc:
+            except Exception:
                 # Propagar para que el CLI lo maneje con mensaje claro
                 raise
 
@@ -190,7 +189,7 @@ def collect_loop(
                 ok = cv2.imwrite(str(fpath), frame, [int(cv2.IMWRITE_JPEG_QUALITY), 95])
                 if not ok:
                     raise IOError(f"No se pudo guardar {fpath}")
-            except Exception as exc:
+            except Exception:
                 raise
 
             # Meta

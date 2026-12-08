@@ -94,10 +94,7 @@ def yolo_results_to_detections(results, names=None) -> list[Detection]:
         # Intentar iterar
         try:
             # ultralytics Boxes tiene len y se puede iterar
-            iterable = boxes
             # Si tiene .xyxy, .cls, .conf como tensores, iteramos por índice
-            # Detectar caso donde boxes es un contenedor con atributos vectoriales
-            # Intentar obtener longitud
             n = len(boxes) if hasattr(boxes, "__len__") else 0
             if n == 0:
                 continue

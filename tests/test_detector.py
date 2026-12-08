@@ -113,14 +113,12 @@ def test_detector_latencies():
         return t[0]
 
     backend = FakeBackend()
-    det = Detector(backend, latency_window=5, clock=clock)
     frame = np.zeros((10, 10, 3), dtype=np.uint8)
 
     # simulate time progression
     t[0] = 0.0
     # predict will call clock twice: t0 and t1
     # we need to advance clock between calls: use side effect
-    orig_clock = clock
     calls = []
 
     def clock_adv():
@@ -137,7 +135,7 @@ def test_detector_latencies():
     assert det2.avg_latency_ms == 10.0
 
     # second predict
-    out2 = det2.predict(frame)
+    det2.predict(frame)
     assert det2.avg_latency_ms == 10.0
     # check that backend called
     assert backend.calls == 2

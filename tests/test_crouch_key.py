@@ -40,7 +40,7 @@ def test_keys_all_valid_scancode_and_no_duplicates():
 
 def test_config_keys_defaults():
     """Defaults de config keys son los de CS2: forward w, etc. crouch ctrl, walk shift."""
-    cfg = load_config()
+    load_config()
     # Verificar defaults si no hay config.yaml custom, pero repo ahora tiene shift/ctrl invertido
     # Por eso testeamos que tanto forward como defaults existan y sean válidos,
     # y que el modelo por defecto (sin archivo) tenga crouch ctrl
