@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Raíz del repositorio: config.py vive en src/cs2bot/.
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent
@@ -52,6 +52,37 @@ class InputConfig(BaseModel):
     emergency_key: str = Field(default="f10", min_length=1)
 
 
+class KeysConfig(BaseModel):
+    """Mapeo de acciones a nombres de teclas (debe existir en SCANCODES)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    forward: str = Field(default="w", min_length=1)
+    back: str = Field(default="s", min_length=1)
+    left: str = Field(default="a", min_length=1)
+    right: str = Field(default="d", min_length=1)
+    jump: str = Field(default="space", min_length=1)
+    crouch: str = Field(default="ctrl", min_length=1)
+    walk: str = Field(default="shift", min_length=1)
+    reload: str = Field(default="r", min_length=1)
+    use: str = Field(default="e", min_length=1)
+
+    @classmethod
+    def _validate_key(cls, v: str) -> str:
+        from cs2bot.control.keys import SCANCODES
+
+        key = v.strip().lower()
+        if key not in SCANCODES:
+            valid = ", ".join(sorted(SCANCODES))
+            raise ValueError(f"Tecla desconocida '{v}'. Válidas: {valid}")
+        return key
+
+    @field_validator("forward", "back", "left", "right", "jump", "crouch", "walk", "reload", "use", mode="after")
+    @classmethod
+    def _check_valid_scancode(cls, v: str) -> str:
+        return cls._validate_key(v)
+
+
 class ExperimentConfig(BaseModel):
     """Parámetros del experimento (dónde se guardan los resultados)."""
 
@@ -69,6 +100,7 @@ class AppConfig(BaseModel):
     gsi: GsiConfig
     capture: CaptureConfig
     input: InputConfig
+    keys: KeysConfig = Field(default_factory=KeysConfig)
     experiment: ExperimentConfig
 
 

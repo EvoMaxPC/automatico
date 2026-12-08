@@ -20,5 +20,16 @@ capture:
 input:
   emergency_key: "f10"
 
+keys:
+  forward: "w"
+  back: "s"
+  left: "a"
+  right: "d"
+  jump: "space"
+  crouch: "shift"
+  walk: "ctrl"
+  reload: "r"
+  use: "e"
+
 experiment:
   output_dir: "runs"
