@@ -103,9 +103,9 @@ def preflight_dataset(data_yaml: str | Path) -> list[str]:
         if "images" in train_rel:
             labels_rel = train_rel.replace("images", "labels")
             labels_path = (base_path / labels_rel) if not Path(labels_rel).is_absolute() else Path(labels_rel)
-        elif "images" in str(train_path):
-            # fallback: reemplazar en path string
-            labels_path = Path(str(train_path).replace("images", "labels"))
+        elif "images" in train_path.as_posix():
+            # fallback: reemplazar en path string compatible con Windows (\\) usando as_posix
+            labels_path = Path(train_path.as_posix().replace("images", "labels"))
         else:
             labels_path = base_path / "labels" / label
 
@@ -114,6 +114,8 @@ def preflight_dataset(data_yaml: str | Path) -> list[str]:
             if "images" in val_rel:
                 val_labels_rel = val_rel.replace("images", "labels")
                 val_labels_path = (base_path / val_labels_rel) if not Path(val_labels_rel).is_absolute() else Path(val_labels_rel)
+            elif "images" in val_path.as_posix():
+                val_labels_path = Path(val_path.as_posix().replace("images", "labels"))
             else:
                 val_labels_path = labels_path  # ya calculado para train no sirve, recalcular
                 # pero para val usamos su propio
