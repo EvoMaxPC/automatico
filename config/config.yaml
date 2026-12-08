@@ -33,3 +33,41 @@ keys:
 
 experiment:
   output_dir: "runs"
+
+agent:
+  crosshair_xy: [640, 360]
+  conf_acquire: 0.45
+  conf_keep: 0.30
+  confirm_frames: 2
+  lost_frames: 6
+  nms_iou: 0.5
+  contain_iomin: 0.8
+  ignore_zones:
+    - [0.0, 0.0, 0.17, 0.30]
+    - [0.35, 0.0, 0.65, 0.13]
+    - [0.82, 0.0, 1.0, 0.20]
+    - [0.0, 0.28, 0.12, 0.45]
+    - [0.0, 0.80, 0.30, 1.0]
+    - [0.30, 0.90, 0.70, 1.0]
+    - [0.55, 0.65, 1.0, 1.0]
+  aim_height_frac: 0.18
+  counts_per_px_x: null
+  counts_per_px_y: null
+  aim_gain: 0.6
+  aim_deadzone_px: 2
+  max_step_counts: 400
+  fire_tolerance_frac: 0.35
+  shot_interval_ms: 140
+  burst_max: 3
+  burst_pause_ms: 300
+  latency_comp_ms: 150
+  patrol:
+    yaw_sweep_counts: 300
+    turn_interval_s: [3.0, 6.0]
+    strafe_duration_s: 0.3
+    strafe_interval_s: [2.0, 4.0]
+    stuck_diff_threshold: 2.5
+    stuck_frames: 30
+    back_duration_s: 0.5
+    stuck_turn_counts_min: 400
+    stuck_turn_counts_max: 800

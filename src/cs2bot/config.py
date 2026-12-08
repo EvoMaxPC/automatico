@@ -91,6 +91,93 @@ class ExperimentConfig(BaseModel):
     output_dir: str = Field(default="runs", min_length=1)
 
 
+class PatrolConfig(BaseModel):
+    """Parámetros de patrullaje (movimiento sin blanco)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    yaw_sweep_counts: int = Field(default=300, ge=1, description="Giro yaw en counts para patrulla")
+    turn_interval_s: list[float] = Field(default=[3.0, 6.0], description="Intervalo aleatorio entre giros [min,max] en segundos")
+    strafe_duration_s: float = Field(default=0.3, ge=0.0)
+    strafe_interval_s: list[float] = Field(default=[2.0, 4.0])
+    stuck_diff_threshold: float = Field(default=2.5, ge=0.0, description="Umbral de diferencia media para detectar atasco")
+    stuck_frames: int = Field(default=30, ge=1, description="Frames consecutivos bajo umbral para considerar atasco")
+    back_duration_s: float = Field(default=0.5, ge=0.0)
+    stuck_turn_counts_min: int = Field(default=400, ge=1)
+    stuck_turn_counts_max: int = Field(default=800, ge=1)
+
+    @field_validator("turn_interval_s", "strafe_interval_s", mode="after")
+    @classmethod
+    def _check_interval(cls, v: list[float]) -> list[float]:
+        if len(v) != 2:
+            raise ValueError("Debe ser [min, max] con 2 valores")
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError("Intervalo no puede ser negativo")
+        if v[0] > v[1]:
+            raise ValueError("min no puede ser mayor que max")
+        return v
+
+
+class AgentConfig(BaseModel):
+    """Parámetros del agente por reglas (Paso 7)."""
+
+    model_config = ConfigDict(frozen=True)
+
+    crosshair_xy: list[int] = Field(default=[640, 360], description="Posición de la mira en píxeles del frame capturado")
+    conf_acquire: float = Field(default=0.45, ge=0.0, le=1.0)
+    conf_keep: float = Field(default=0.30, ge=0.0, le=1.0)
+    confirm_frames: int = Field(default=2, ge=1)
+    lost_frames: int = Field(default=6, ge=1)
+    nms_iou: float = Field(default=0.5, ge=0.0, le=1.0)
+    contain_iomin: float = Field(default=0.8, ge=0.0, le=1.0)
+    ignore_zones: list[list[float]] = Field(
+        default=[
+            [0.0, 0.0, 0.17, 0.30],
+            [0.35, 0.0, 0.65, 0.13],
+            [0.82, 0.0, 1.0, 0.20],
+            [0.0, 0.28, 0.12, 0.45],
+            [0.0, 0.80, 0.30, 1.0],
+            [0.30, 0.90, 0.70, 1.0],
+            [0.55, 0.65, 1.0, 1.0],
+        ],
+        description="Zonas ignoradas normalizadas [x0,y0,x1,y1]",
+    )
+    aim_height_frac: float = Field(default=0.18, ge=0.0, le=1.0)
+    counts_per_px_x: float | None = Field(default=None, ge=0.0)
+    counts_per_px_y: float | None = Field(default=None, ge=0.0)
+    aim_gain: float = Field(default=0.6, ge=0.0)
+    aim_deadzone_px: int = Field(default=2, ge=0)
+    max_step_counts: int = Field(default=400, ge=1)
+    fire_tolerance_frac: float = Field(default=0.35, ge=0.0, le=2.0)
+    shot_interval_ms: int = Field(default=140, ge=0)
+    burst_max: int = Field(default=3, ge=1)
+    burst_pause_ms: int = Field(default=300, ge=0)
+    latency_comp_ms: int = Field(default=150, ge=0)
+    patrol: PatrolConfig = Field(default_factory=PatrolConfig)
+
+    @field_validator("crosshair_xy", mode="after")
+    @classmethod
+    def _check_crosshair(cls, v: list[int]) -> list[int]:
+        if len(v) != 2:
+            raise ValueError("crosshair_xy debe ser [x, y]")
+        if v[0] < 0 or v[1] < 0:
+            raise ValueError("crosshair_xy no puede ser negativo")
+        return v
+
+    @field_validator("ignore_zones", mode="after")
+    @classmethod
+    def _check_zones(cls, v: list[list[float]]) -> list[list[float]]:
+        for zone in v:
+            if len(zone) != 4:
+                raise ValueError("Cada zona debe ser [x0,y0,x1,y1]")
+            x0, y0, x1, y1 = zone
+            if not (0 <= x0 <= 1 and 0 <= x1 <= 1 and 0 <= y0 <= 1 and 0 <= y1 <= 1):
+                raise ValueError("Zonas deben estar normalizadas 0..1")
+            if x0 >= x1 or y0 >= y1:
+                raise ValueError("Zona inválida: x0<x1 y y0<y1")
+        return v
+
+
 class AppConfig(BaseModel):
     """Configuración completa, validada."""
 
@@ -102,6 +189,7 @@ class AppConfig(BaseModel):
     input: InputConfig
     keys: KeysConfig = Field(default_factory=KeysConfig)
     experiment: ExperimentConfig
+    agent: AgentConfig = Field(default_factory=AgentConfig)
 
 
 class ConfigError(Exception):
