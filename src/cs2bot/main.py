@@ -106,26 +106,6 @@ def run(
     """Inicia el agente (todavía no implementado)."""
     cfg = _load(config_path)
 
-    # Resolver tecla de agacharse: CLI override o config
-    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
-    try:
-        from cs2bot.control.keys import SCANCODES, resolve_scancode
-
-        key_norm = effective_crouch.strip().lower()
-        if key_norm not in SCANCODES:
-            raise ValueError
-        resolve_scancode(effective_crouch)
-    except Exception:
-        from cs2bot.control.keys import SCANCODES
-
-        valid = ", ".join(sorted(SCANCODES))
-        typer.secho(
-            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -249,26 +229,6 @@ def gsi_listen(
     """Escucha estados de GSI, imprime uno por línea y opcionalmente los graba."""
     cfg = _load(config_path)
 
-    # Resolver tecla de agacharse: CLI override o config
-    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
-    try:
-        from cs2bot.control.keys import SCANCODES, resolve_scancode
-
-        key_norm = effective_crouch.strip().lower()
-        if key_norm not in SCANCODES:
-            raise ValueError
-        resolve_scancode(effective_crouch)
-    except Exception:
-        from cs2bot.control.keys import SCANCODES
-
-        valid = ", ".join(sorted(SCANCODES))
-        typer.secho(
-            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -372,26 +332,6 @@ def capture_bench(
 ) -> None:
     """Mide el rendimiento de la captura de pantalla."""
     cfg = _load(config_path)
-
-    # Resolver tecla de agacharse: CLI override o config
-    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
-    try:
-        from cs2bot.control.keys import SCANCODES, resolve_scancode
-
-        key_norm = effective_crouch.strip().lower()
-        if key_norm not in SCANCODES:
-            raise ValueError
-        resolve_scancode(effective_crouch)
-    except Exception:
-        from cs2bot.control.keys import SCANCODES
-
-        valid = ", ".join(sorted(SCANCODES))
-        typer.secho(
-            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=2)
 
     try:
         assert_safe_environment(cfg)
@@ -535,26 +475,6 @@ def capture_snap(
     """Guarda capturas PNG numeradas para el dataset."""
     cfg = _load(config_path)
 
-    # Resolver tecla de agacharse: CLI override o config
-    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
-    try:
-        from cs2bot.control.keys import SCANCODES, resolve_scancode
-
-        key_norm = effective_crouch.strip().lower()
-        if key_norm not in SCANCODES:
-            raise ValueError
-        resolve_scancode(effective_crouch)
-    except Exception:
-        from cs2bot.control.keys import SCANCODES
-
-        valid = ", ".join(sorted(SCANCODES))
-        typer.secho(
-            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=2)
-
     try:
         assert_safe_environment(cfg)
     except SafetyError as exc:
@@ -639,26 +559,6 @@ def input_emergency_test(
 ) -> None:
     """Prueba solo la tecla de emergencia (no envía entrada)."""
     cfg = _load(config_path)
-
-    # Resolver tecla de agacharse: CLI override o config
-    effective_crouch = crouch_key if crouch_key is not None else cfg.keys.crouch
-    try:
-        from cs2bot.control.keys import SCANCODES, resolve_scancode
-
-        key_norm = effective_crouch.strip().lower()
-        if key_norm not in SCANCODES:
-            raise ValueError
-        resolve_scancode(effective_crouch)
-    except Exception:
-        from cs2bot.control.keys import SCANCODES
-
-        valid = ", ".join(sorted(SCANCODES))
-        typer.secho(
-            f"Tecla invalida para --crouch-key: '{effective_crouch}'. Validas: {valid}",
-            fg=typer.colors.RED,
-            err=True,
-        )
-        raise typer.Exit(code=2)
 
     try:
         assert_safe_environment(cfg)
