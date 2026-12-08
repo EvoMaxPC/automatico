@@ -56,7 +56,7 @@ def test_match_cfg_basic() -> None:
     assert f"mp_freezetime {s.freezetime}" in txt
     assert f"mp_roundtime {s.roundtime_minutes}" in txt
     assert "mp_warmuptime 0" in txt
-    assert "mp_do_warmup_period 0" in txt
+    assert "mp_do_warmup_period" not in txt
     assert "mp_maxrounds 30" in txt
     assert "mp_respawn_immunitytime 0" in txt  # solo dm
     assert "mp_roundtime_defuse" not in txt  # dm no tiene defuse
@@ -84,11 +84,11 @@ def test_match_cfg_warmup() -> None:
     s = build_settings("dm", warmup=True)
     txt = render_match_cfg(s)
     assert "mp_warmuptime 30" in txt
-    assert "mp_do_warmup_period 1" in txt
+    assert "mp_do_warmup_period" not in txt
     s2 = build_settings("dm", warmup=False)
     txt2 = render_match_cfg(s2)
     assert "mp_warmuptime 0" in txt2
-    assert "mp_do_warmup_period 0" in txt2
+    assert "mp_do_warmup_period" not in txt2
 
 
 def test_match_cfg_cheats() -> None:
@@ -174,14 +174,17 @@ def test_launch_options_contains_insecure() -> None:
     assert "-console" in opts
     assert "-windowed" in opts
     assert "-noborder" in opts
-    assert f"-w {cfg.capture.width}" in opts
-    assert f"-h {cfg.capture.height}" in opts
+    # No debe sugerir -w/-h: el juego debe ocupar todo el monitor porque la captura toma el monitor completo
+    assert " -w " not in f" {opts} "
+    assert " -h " not in f" {opts} "
+    assert opts == "-insecure -novid -console -windowed -noborder"
 
     opts2 = render_launch_options(cfg, windowed=False)
     assert "-windowed" not in opts2
     assert "-noborder" not in opts2
     assert "-insecure" in opts2
     assert "-console" in opts2
+    assert opts2 == "-insecure -novid -console"
 
 
 def test_cli_difficulty_9_fails() -> None:
