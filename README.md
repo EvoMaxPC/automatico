@@ -676,3 +676,63 @@ Ultralytics descarga los pesos base `yolov8n.pt` (o el que elijas con `--model`)
 > **Objetivo del detector:** solo reconoce jugadores/bots por equipo (`ct`/`t`). Decidir quién es enemigo es trabajo del agente del Paso 7, usando el equipo propio que da GSI (si sos CT, enemigos=T y viceversa). No etiquetes “enemigo”/“aliado” en el dataset.
 
 Los pesos `*.pt` no se commitean (`.gitignore` los ignora). Podés entrenar en Colab y traer solo `best.pt` a `models/` o `runs/detect/`.
+
+## Agente (Paso 7)
+
+Agente por reglas que usa **GSI + detector YOLO** para percibir y **controller SendInput** para actuar (solo bots offline, `-insecure`). Reutiliza `capture`, `controller`, `GSI`, `detector` y `config` existentes.
+
+### Calibración (obligatoria una vez)
+
+Mide `counts_per_px` (counts de mouse por píxel) sin asumir sensibilidad/FOV/aceleración.
+
+```powershell
+# 1. Calibrar (con CS2 al frente, mirando pared lejana con textura, sin bots)
+python -m cs2bot.main agent-calibrate --countdown 5
+# Guarda en runs/calibration.json; copiá los valores a config.yaml:
+# agent:
+#   counts_per_px_x: 12.3456
+#   counts_per_px_y: 12.3456
+```
+
+Si `counts_per_px_*` sigue en `null` y no hay `runs/calibration.json`, `run` se niega a mover la mira (solo permite `--dry-run`) con mensaje explicando `agent-calibrate`. La calibración se debe repetir si cambia sensibilidad, resolución o FOV.
+
+### Ejecución (Windows PowerShell, en orden)
+
+```powershell
+# 2. Dry-run 60s: no envía entrada, solo loguea lo que haría
+python -m cs2bot.main run --dry-run --seconds 60 --weights models/v1.pt
+
+# 3. Sin disparar 60s: mueve mira/teclas pero nunca click
+python -m cs2bot.main run --no-fire --seconds 60 --weights models/v1.pt
+
+# 4. Completo 120s (hasta F10)
+python -m cs2bot.main run --seconds 120 --weights models/v1.pt
+# Opcional: overrides
+python -m cs2bot.main run --seconds 0 --weights models/v1.pt --conf 0.5 --device auto --save-dir runs/agent/manual
+```
+
+Log por frame en `runs/agent/<timestamp>/log.jsonl` (`t`, estado, nº dets crudas/filtradas, blanco, `error_px`, `Action`, latencias) y `resumen.txt` en consola: segundos por estado, FPS e2e, disparos/ráfagas, atascos, pausas por ventana, tiempo en DEAD. Con `--save-dir` guarda hasta 40 `ENGAGE` y 10 `PATROL` anotados.
+
+### Parámetros clave (`config.yaml` -> `agent:`)
+
+- `crosshair_xy: [640,360]` centro de la mira en 1280x720.
+- `conf_acquire: 0.45` (crear pista), `conf_keep: 0.30` (mantener), `confirm_frames: 2`, `lost_frames: 6`.
+- `ignore_zones`: 7 rectángulos normalizados (minimapa, barra superior, killfeed, puntos izquierda, chat inferior, HUD inferior, viewmodel). Se ignora si el centro de la caja cae dentro.
+- `aim_height_frac: 0.18` (punto de apuntado `y1+0.18*alto`, `x` centro).
+- `counts_per_px_x/y: null` (exige calibración), `aim_gain: 0.6`, `aim_deadzone_px: 2`, `max_step_counts: 400`.
+- `fire_tolerance_frac: 0.35` (dispara si `|err_x| < 0.35*ancho/2` y `|err_y| < 0.35*alto/2`), `shot_interval_ms: 140`, `burst_max: 3`, `burst_pause_ms: 300`.
+- `latency_comp_ms: 150` (tras mover mouse se ignoran frames con `t < t_move+latencia`).
+- `patrol`: `yaw_sweep_counts: 300`, `turn_interval_s: [3,6]`, `strafe_*`, `stuck_diff_threshold: 2.5`, `stuck_frames: 30`, etc.
+
+**Ajustes:**
+- Si oscila: bajar `aim_gain` (0.4-0.5).
+- Si lento: subir `aim_gain` (0.7-0.8) o `counts_per_px`.
+- Si dispara a muertos/cartel: subir `conf_acquire` (0.5-0.6).
+
+### Limitaciones conocidas
+
+- ~9 FPS e2e (captura 54ms + inferencia 56ms en serie; se espera mejorar con captura paralela).
+- Falsos positivos: cuerpos muertos (conf ~0.3), cartel `+N PUNTOS`, cajas duplicadas (cuerpo+torso) — mitigado con NMS IoU 0.5 + IoMin>0.8 y `ignore_zones`.
+- Calibración sensible a cambios de sensibilidad/resolución/FOV.
+- `GetForegroundWindow` solo Windows; en Linux se asume CS2 al frente.
+- GSI heartbeat 10s: stale solo >15s, no 2s.

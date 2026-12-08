@@ -213,6 +213,8 @@ def test_all_commands_help():
         "detector-eval",
         "detector-predict",
         "detector-bench",
+        "agent-calibrate",
+        "run",
     ]
     for cmd in expected:
         result = runner.invoke(app, [cmd, "--help"])
