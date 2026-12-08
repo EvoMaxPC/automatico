@@ -1668,7 +1668,7 @@ def detector_train(
     typer.echo(f"Dispositivo: {resolved} (solicitado: {device})")
     if resolved == "cpu":
         typer.secho(
-            "Aviso: entrenar en CPU va a ser MUY lento. Sugerencia: bajá --epochs/--imgsz o entrená en Google Colab y traé solo el best.pt a una carpeta models/.",
+            f"Aviso: entrenar en CPU es más lento que en GPU (dispositivo: {resolved}). Sugerencia: usá GPU si está disponible o reducí --epochs/--imgsz.",
             fg=typer.colors.YELLOW,
         )
     # Aviso CS2
@@ -1690,6 +1690,16 @@ def detector_train(
         typer.secho(f"Error al cargar training: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
 
+    # Resolver project a absoluta para evitar duplicación runs/detect/runs/detect en Windows
+    project_abs = Path(project).resolve()
+    try:
+        from cs2bot.safety import assert_not_steamapps
+
+        assert_not_steamapps(project_abs)
+    except ValueError as exc:
+        typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+
     args = build_train_args(
         data_yaml=data,
         model=model,
@@ -1697,7 +1707,7 @@ def detector_train(
         imgsz=imgsz,
         batch=batch,
         device=resolved,
-        project=str(project),
+        project=str(project_abs),
         name=name,
         patience=patience,
     )
@@ -1710,16 +1720,43 @@ def detector_train(
         yolo_model = YOLO(model)
         typer.echo(f"Nota: si es la primera vez, ultralytics descargará {model} de Internet.")
         results = yolo_model.train(**args)
-        # Intentar obtener best.pt
-        # ultralytics guarda en project/name/weights/best.pt
-        best = Path(project) / name / "weights" / "best.pt"
-        # También puede estar en results.saved? Pero usamos path esperado
-        # Si no existe, intentar buscar
+        # Usar ruta real de trainer.save_dir / results.save_dir (no reconstruida)
+        save_dir = None
+        try:
+            if hasattr(yolo_model, "trainer") and getattr(yolo_model, "trainer", None) is not None:
+                trainer = yolo_model.trainer
+                if hasattr(trainer, "save_dir"):
+                    save_dir = Path(trainer.save_dir)
+        except Exception:
+            pass
+        if save_dir is None and results is not None:
+            try:
+                if hasattr(results, "save_dir"):
+                    save_dir = Path(results.save_dir)
+                elif isinstance(results, dict) and "save_dir" in results:
+                    save_dir = Path(results["save_dir"])
+            except Exception:
+                pass
+        if save_dir is None:
+            save_dir = project_abs / name
+        typer.echo(f"Guardado en: {save_dir}")
+        if save_dir.name == "weights":
+            best = save_dir / "best.pt"
+        else:
+            best = save_dir / "weights" / "best.pt"
         if not best.exists():
-            # buscar recursivamente
-            candidates = list(Path(project).rglob("best.pt"))
+            candidates = list(Path(save_dir).rglob("best.pt")) if save_dir.exists() else []
             if candidates:
-                best = candidates[-1]
+                best = candidates[0]
+            else:
+                candidates = list(project_abs.rglob("best.pt")) if project_abs.exists() else []
+                if candidates:
+                    best = candidates[0]
+        if best.exists():
+            typer.echo(f"best.pt: {best}")
+            typer.echo(f"best.pt verificado: {best}")
+        else:
+            typer.secho(f"best.pt no encontrado: {best} (revisá {save_dir})", fg=typer.colors.YELLOW)
         typer.echo(f"Entrenamiento terminado. best.pt: {best if best.exists() else 'no encontrado (revisá runs/detect)'}")
         # Métricas por clase si disponibles
         try:
