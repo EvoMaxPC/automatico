@@ -54,12 +54,17 @@ def test_match_cfg_basic() -> None:
     assert "mp_autoteambalance 0" in txt
     assert "mp_limitteams 0" in txt
     assert f"mp_freezetime {s.freezetime}" in txt
-    assert f"mp_roundtime {s.roundtime_minutes}" in txt
+    # Partida continua: tiempos fijos 60 y sin límite
+    assert "mp_roundtime 60" in txt
+    assert "mp_roundtime_defuse 60" in txt
+    assert "mp_roundtime_hostage 60" in txt
+    assert "mp_timelimit 0" in txt
+    assert "mp_maxrounds 0" in txt
+    assert "mp_ignore_round_win_conditions 1" in txt
     assert "mp_warmuptime 0" in txt
     assert "mp_do_warmup_period" not in txt
-    assert "mp_maxrounds 30" in txt
+    assert "mp_restartgame" not in txt
     assert "mp_respawn_immunitytime 0" in txt  # solo dm
-    assert "mp_roundtime_defuse" not in txt  # dm no tiene defuse
     assert 'echo "cs2bot: configuracion aplicada"' in txt
     assert "connect" not in txt.lower()
     assert "matchmaking" not in txt.lower()
@@ -69,15 +74,22 @@ def test_match_cfg_basic() -> None:
 def test_match_cfg_comp_has_defuse_no_respawn() -> None:
     s = build_settings("comp")
     txt = render_match_cfg(s)
-    assert "mp_roundtime_defuse" in txt
+    assert "mp_roundtime 60" in txt
+    assert "mp_roundtime_defuse 60" in txt
+    assert "mp_roundtime_hostage 60" in txt
+    assert "mp_timelimit 0" in txt
+    assert "mp_maxrounds 0" in txt
+    assert "mp_ignore_round_win_conditions 1" in txt
     assert "mp_respawn_immunitytime" not in txt
-    assert "mp_maxrounds 30" in txt
 
 
 def test_match_cfg_duel_has_defuse() -> None:
     s = build_settings("duel")
     txt = render_match_cfg(s)
-    assert "mp_roundtime_defuse" in txt
+    assert "mp_roundtime_defuse 60" in txt
+    assert "mp_roundtime_hostage 60" in txt
+    assert "mp_timelimit 0" in txt
+    assert "mp_maxrounds 0" in txt
 
 
 def test_match_cfg_warmup() -> None:

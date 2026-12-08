@@ -51,9 +51,12 @@ def render_match_cfg(settings: MatchSettings) -> str:
     # Tiempos
     lines.append("// Tiempos de ronda y congelamiento")
     lines.append(f"mp_freezetime {settings.freezetime}")
-    lines.append(f"mp_roundtime {settings.roundtime_minutes}")
-    if settings.preset in ("comp", "duel"):
-        lines.append(f"mp_roundtime_defuse {settings.roundtime_minutes}")
+    lines.append("mp_roundtime 60")
+    lines.append("mp_roundtime_defuse 60")
+    lines.append("mp_roundtime_hostage 60")
+    lines.append("mp_timelimit 0")
+    lines.append("mp_maxrounds 0")
+    lines.append("mp_ignore_round_win_conditions 1")
     # Warmup
     lines.append("")
     lines.append("// Calentamiento")
@@ -61,9 +64,6 @@ def render_match_cfg(settings: MatchSettings) -> str:
         lines.append("mp_warmuptime 30")
     else:
         lines.append("mp_warmuptime 0")
-    lines.append("")
-    # Rondas
-    lines.append("mp_maxrounds 30")
     lines.append("")
     # Deathmatch respawn
     if settings.preset == "dm":
