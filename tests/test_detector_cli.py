@@ -35,29 +35,44 @@ def test_help_detector_bench():
     assert "--weights" in result.output
 
 
-def test_detector_train_no_extra(tmp_path):
-    # crear dataset inválido para forzar preflight
+def test_detector_train_no_extra(tmp_path, monkeypatch):
+    # forzar condición de falta de extra aunque esté instalado, parcheando find_spec
+    import importlib.util
+
+    orig_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "ultralytics" else orig_find(name))
     result = runner.invoke(app, ["detector-train", "--data", str(tmp_path / "nope.yaml")])
-    # sin ultralytics debe dar mensaje del extra
     assert result.exit_code == 1
     assert "Falta el extra de visión" in result.output
     assert "Traceback" not in result.output
 
 
-def test_detector_eval_no_extra(tmp_path):
+def test_detector_eval_no_extra(tmp_path, monkeypatch):
+    import importlib.util
+
+    orig_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "ultralytics" else orig_find(name))
     result = runner.invoke(app, ["detector-eval", "--weights", str(tmp_path / "best.pt"), "--data", str(tmp_path / "data.yaml")])
     assert result.exit_code == 1
     assert "Falta el extra" in result.output
     assert "Traceback" not in result.output
 
 
-def test_detector_predict_no_extra(tmp_path):
+def test_detector_predict_no_extra(tmp_path, monkeypatch):
+    import importlib.util
+
+    orig_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "ultralytics" else orig_find(name))
     result = runner.invoke(app, ["detector-predict", "--weights", str(tmp_path / "best.pt"), "--image", str(tmp_path / "a.jpg")])
     assert result.exit_code == 1
     assert "Falta el extra" in result.output
 
 
-def test_detector_bench_no_extra(tmp_path):
+def test_detector_bench_no_extra(tmp_path, monkeypatch):
+    import importlib.util
+
+    orig_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda name: None if name == "ultralytics" else orig_find(name))
     result = runner.invoke(app, ["detector-bench", "--weights", str(tmp_path / "best.pt")])
     assert result.exit_code == 1
     assert "Falta el extra" in result.output
