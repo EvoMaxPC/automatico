@@ -257,7 +257,7 @@ def test_config_thresholds_used():
     cfg = load_config()
     assert cfg.agent.calibration_max_shift_px == 150
     assert cfg.agent.calibration_psr_thresh == 8.0
-    assert cfg.agent.calibration_ratio_thresh == 2.0
+    assert cfg.agent.calibration_ratio_thresh == 1.2
     assert cfg.agent.calibration_region == [0.25, 0.10, 0.75, 0.50]
     assert len(cfg.agent.calibration_exclude_zones) == 4
 

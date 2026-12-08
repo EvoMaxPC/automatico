@@ -28,9 +28,14 @@ def test_config_defaults():
     # check zones exact defaults
     assert cfg.agent.ignore_zones[0] == [0.0, 0.0, 0.17, 0.30]
     assert cfg.agent.aim_height_frac == 0.18
-    assert cfg.agent.counts_per_px_x is None
+    assert cfg.agent.counts_per_px_x == 4.0
+    assert cfg.agent.counts_per_px_y == 4.0
     assert cfg.agent.aim_gain == 0.6
     assert cfg.agent.fire_tolerance_frac == 0.35
+    assert cfg.agent.fire_min_tolerance_px == 6
+    assert cfg.agent.calibration_ratio_thresh == 1.2
+    assert cfg.agent.acquire_timeout_s == 1.0
+    assert cfg.agent.acquire_cooldown_s == 3.0
 
 
 def test_nms():
@@ -136,8 +141,9 @@ def test_tracker_hysteresis():
 
 def test_aim_counts():
     cfg = load_config()
-    # without calibration, counts_per_px None -> 0
-    assert to_counts(100, 0, cfg.agent) == (0, 0)
+    # without calibration, counts_per_px None -> 0 (usar copia con None para no depender de config.yaml 4.0)
+    cfg_none = cfg.agent.model_copy(update={"counts_per_px_x": None, "counts_per_px_y": None})
+    assert to_counts(100, 0, cfg_none) == (0, 0)
     # with calibration
     cfg2 = cfg.agent.model_copy(update={"counts_per_px_x": 0.1, "counts_per_px_y": 0.1})
     # deadzone 2
