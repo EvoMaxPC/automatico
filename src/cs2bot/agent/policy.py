@@ -7,6 +7,8 @@ import time
 from dataclasses import dataclass, field
 from enum import Enum
 
+from collections import deque
+
 from cs2bot.agent.state import AgentState
 from cs2bot.agent.tracker import Track
 
@@ -37,6 +39,8 @@ class Action:
     state: str = ""
     target_id: int | None = None
     stuck_reason: str | None = None  # "motion" | "time" | None
+    is_large_turn: bool = False  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
+    fire_reason: str | None = None  # diagnóstico disparo
 
 
 class Policy:
@@ -48,11 +52,20 @@ class Policy:
         keys_cfg,
         rng: random.Random | None = None,
         clock=time.monotonic,
+        capture_width: int | None = None,
     ):
         self.cfg = agent_cfg
         self.keys_cfg = keys_cfg
         self.rng = rng or random.Random(0)
         self.clock = clock
+        # ancho captura para conversión deg->counts (FOV)
+        self._capture_width = capture_width or 1280
+        try:
+            # si cfg tiene capture width, usarlo (cuando se pasa AppConfig)
+            if hasattr(agent_cfg, "capture_width"):
+                self._capture_width = int(agent_cfg.capture_width)
+        except Exception:
+            pass
         self.state = StateName.PATROL
         self.state_enter_t = self.clock()
         self.last_turn_t = self.clock()
@@ -67,7 +80,7 @@ class Policy:
         self.last_target: Track | None = None
         self.engage_strafe_toggle = 1
         self.last_engage_strafe_t = self.clock()
-        # para atasco maniobra
+        # para atasco maniobra (viejo, mantenido por compat)
         self.stuck_maneuver_until: float | None = None
         self.stuck_turn_counts: int = 0
         # ACQUIRE timeout/cooldown
@@ -75,9 +88,19 @@ class Policy:
         self.acquire_timeouts: int = 0
         # atasco por movimiento (nuevo: time-based)
         self._stuck_low_since: float | None = None  # cuando motion quedó bajo umbral con forward y sin giro
-        self._patrol_straight_start: float | None = None  # inicio racha PATROL forward sin giro
+        self._patrol_straight_start: float | None = None  # inicio racha PATROL forward sin giro (ahora con ángulo acumulado)
         self._last_action_forward: bool = False
         self._last_action_mouse_dx: int = 0
+        # Maniobra de destrabe independiente de FPS: secuencia retreat->turn->advance
+        self._stuck_seq_active: bool = False
+        self._stuck_seq_start: float | None = None
+        self._stuck_phase: str | None = None  # "retreat" | "turn" | "advance"
+        self._stuck_phase_start: float | None = None
+        self._stuck_turn_deg: float | None = None
+        self._stuck_turn_counts: int = 0
+        # Historial de giros para straight detection (t, deg)
+        self._turn_history: deque[tuple[float, float]] = deque(maxlen=128)
+
         # contadores separados para experimento
         self.stuck_total: int = 0
         self.stuck_by_motion: int = 0
@@ -94,6 +117,88 @@ class Policy:
     def _rand_yaw(self) -> int:
         sweep = self.cfg.patrol.yaw_sweep_counts
         return self.rng.randint(-sweep, sweep)
+
+    def _deg_to_counts(self, deg: float) -> int:
+        """Helper para convertir grados a counts usando FOV y capture_width."""
+        try:
+            from cs2bot.agent.aim import deg_to_counts
+            cpx = getattr(self.cfg, "counts_per_px_x", None)
+            fov = getattr(self.cfg, "fov_h_deg", 106.0)
+            return deg_to_counts(deg, fov, self._capture_width, cpx)
+        except Exception:
+            return int(round(deg * 10))  # fallback grueso
+
+    def _counts_to_deg(self, counts: int) -> float:
+        try:
+            from cs2bot.agent.aim import counts_to_deg
+            cpx = getattr(self.cfg, "counts_per_px_x", None)
+            fov = getattr(self.cfg, "fov_h_deg", 106.0)
+            return counts_to_deg(counts, fov, self._capture_width, cpx)
+        except Exception:
+            return float(counts) / 10.0
+
+    def _start_stuck_maneuver(self, reason: str) -> None:
+        """Inicia secuencia retreat(0.4s) -> turn(90-180°) -> advance(0.4s) con timeout 2.5s."""
+        now = self.clock()
+        self._stuck_seq_active = True
+        self._stuck_seq_start = now
+        self._stuck_phase = "retreat"
+        self._stuck_phase_start = now
+        # elegir ángulo aleatorio
+        try:
+            dmin = int(getattr(self.cfg, "stuck_turn_deg_min", 90))
+            dmax = int(getattr(self.cfg, "stuck_turn_deg_max", 180))
+        except Exception:
+            dmin, dmax = 90, 180
+        deg = float(self.rng.randint(dmin, dmax))
+        # signo aleatorio
+        if self.rng.choice([True, False]):
+            deg = -deg
+        self._stuck_turn_deg = deg
+        counts = self._deg_to_counts(abs(deg))
+        # fallback si counts_per_px no calibrado (None) => usar counts clásicos
+        if counts == 0:
+            try:
+                c = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
+                counts = c
+            except Exception:
+                counts = 400
+        self._stuck_turn_counts = counts
+        if deg < 0:
+            self._stuck_turn_counts = -self._stuck_turn_counts
+        # contadores
+        self.stuck_total += 1
+        if reason == "time":
+            self.stuck_by_time += 1
+        else:
+            self.stuck_by_motion += 1
+        # guardar reason para Action
+        self._stuck_seq_reason = reason
+        # registrar que hubo un giro grande futuro (para straight detection, no contar como recto)
+        # no agregar aún a historial, se agregará cuando se ejecute turn
+
+    def _update_turn_history(self, mouse_dx: int, now: float):
+        """Registra giro para cálculo de straight_max_turn_deg."""
+        if mouse_dx == 0:
+            return
+        try:
+            deg = abs(self._counts_to_deg(mouse_dx))
+            self._turn_history.append((now, deg))
+        except Exception:
+            pass
+
+    def _accumulated_turn_deg(self, now: float) -> float:
+        """Suma de giros absolutos en ventana patrol_max_straight_s."""
+        try:
+            win = float(getattr(self.cfg, "patrol_max_straight_s", 8.0))
+        except Exception:
+            win = 8.0
+        cutoff = now - win
+        total = 0.0
+        for t, d in self._turn_history:
+            if t >= cutoff:
+                total += d
+        return total
 
     def _transition(self, new_state: StateName):
         if new_state != self.state:
@@ -273,9 +378,83 @@ class Policy:
             mouse_dx = self.search_dir * 80
             return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id)
 
+        # Manejo de secuencia de destrabe independiente de FPS: si está activa, continuar
+        if getattr(self, "_stuck_seq_active", False):
+            # timeout global
+            try:
+                max_s = float(getattr(self.cfg, "stuck_maneuver_max_s", 2.5))
+            except Exception:
+                max_s = 2.5
+            if self._stuck_seq_start is not None and (now - self._stuck_seq_start) >= max_s:
+                # timeout -> terminar maniobra
+                self._stuck_seq_active = False
+                self._stuck_phase = None
+                self._transition(StateName.PATROL)
+                # caer a PATROL normal
+            else:
+                # manejar fases
+                if self._stuck_phase == "retreat":
+                    try:
+                        retreat_s = float(getattr(self.cfg, "stuck_retreat_s", 0.4))
+                    except Exception:
+                        retreat_s = 0.4
+                    if self._stuck_phase_start is not None and (now - self._stuck_phase_start) < retreat_s:
+                        act_ret = Action(backward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        self._last_action_forward = act_ret.forward
+                        self._last_action_mouse_dx = act_ret.mouse_dx
+                        return act_ret
+                    else:
+                        # pasar a turn
+                        self._stuck_phase = "turn"
+                        self._stuck_phase_start = now
+                        # retornar giro grande
+                        turn_counts = getattr(self, "_stuck_turn_counts", 0)
+                        act_turn = Action(backward=False, mouse_dx=turn_counts, is_large_turn=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        self._last_action_forward = act_turn.forward
+                        self._last_action_mouse_dx = act_turn.mouse_dx
+                        # registrar en historial para straight detection (giro grande no cuenta como recto)
+                        try:
+                            self._update_turn_history(turn_counts, now)
+                        except Exception:
+                            pass
+                        return act_turn
+                elif self._stuck_phase == "turn":
+                    # en siguiente frame después de haber enviado turn, pasar a advance
+                    # el runner habrá bloqueado el tiempo del giro, así que ahora avanzamos
+                    self._stuck_phase = "advance"
+                    self._stuck_phase_start = now
+                    try:
+                        adv_s = float(getattr(self.cfg, "stuck_advance_s", 0.4))
+                    except Exception:
+                        adv_s = 0.4
+                    # si advance es >0, retornar forward
+                    act_adv = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                    self._last_action_forward = act_adv.forward
+                    self._last_action_mouse_dx = act_adv.mouse_dx
+                    return act_adv
+                elif self._stuck_phase == "advance":
+                    try:
+                        adv_s = float(getattr(self.cfg, "stuck_advance_s", 0.4))
+                    except Exception:
+                        adv_s = 0.4
+                    if self._stuck_phase_start is not None and (now - self._stuck_phase_start) < adv_s:
+                        act_adv2 = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        self._last_action_forward = act_adv2.forward
+                        self._last_action_mouse_dx = act_adv2.mouse_dx
+                        return act_adv2
+                    else:
+                        # secuencia completa
+                        self._stuck_seq_active = False
+                        self._stuck_phase = None
+                        self._transition(StateName.PATROL)
+                        # caer a PATROL normal
+                else:
+                    # fase desconocida, terminar
+                    self._stuck_seq_active = False
+                    self._transition(StateName.PATROL)
+
         # Detección de atasco (corregida): motion 160x90 con ignore_zones, diff 0.3s
-        # + fallback por tiempo recto sin giro
-        # Usar nuevos parámetros si existen, sino fallback a patrol
+        # + fallback por tiempo recto con ángulo acumulado
         try:
             thresh = getattr(self.cfg, "stuck_motion_thresh", self.cfg.patrol.stuck_diff_threshold)
         except Exception:
@@ -288,6 +467,10 @@ class Policy:
             max_straight = getattr(self.cfg, "patrol_max_straight_s", 8.0)
         except Exception:
             max_straight = 8.0
+        try:
+            straight_max_deg = float(getattr(self.cfg, "straight_max_turn_deg", 30.0))
+        except Exception:
+            straight_max_deg = 30.0
 
         # Resolver motion_score actual
         cur_motion = motion_score
@@ -298,12 +481,10 @@ class Policy:
         if self.state == StateName.PATROL:
             # usar forward del último paso (si no hay, asumir PATROL default forward True)
             last_forward = getattr(self, "_last_action_forward", True)
-            # si no hay historial previo, asumir que estábamos en forward si estamos en PATROL
             if last_forward is None:
                 last_forward = True
-            is_forward = last_forward  # próximo act será forward, pero chequeamos historial
+            is_forward = last_forward
 
-            # movimiento bajo umbral?
             is_low_motion = cur_motion is not None and cur_motion < thresh
             had_turn = had_recent_turn
 
@@ -311,51 +492,42 @@ class Policy:
                 if self._stuck_low_since is None:
                     self._stuck_low_since = now
                 elif now - self._stuck_low_since >= stuck_time:
-                    # atasco confirmado por motion
+                    # atasco confirmado por motion -> iniciar secuencia
                     self._stuck_low_since = None
                     self._patrol_straight_start = None
-                    self.stuck_total += 1
-                    self.stuck_by_motion += 1
-                    turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
-                    turn = turn * self.rng.choice([-1, 1])
-                    act_stuck = Action(
-                        backward=True,
-                        mouse_dx=turn,
-                        jump=self.rng.random() < 0.5,
-                        state="STUCK_MANEUVER",
-                        stuck_reason="motion",
-                    )
-                    self._last_action_forward = act_stuck.forward
-                    self._last_action_mouse_dx = act_stuck.mouse_dx
-                    return act_stuck
+                    self._start_stuck_maneuver("motion")
+                    # retornar primer fase (retreat) inmediatamente
+                    act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="motion")
+                    self._last_action_forward = act_init.forward
+                    self._last_action_mouse_dx = act_init.mouse_dx
+                    # set phase tracking already started, pero para que siguiente frame sea retreat, ya lo tenemos
+                    # _start_stuck_maneuver ya puso phase retreat, así que retornamos retreat
+                    return act_init
             else:
-                # movimiento o giro resetea acumulación
                 self._stuck_low_since = None
 
-            # Fallback: PATROL recto > patrol_max_straight_s sin ningún giro
+            # Fallback: PATROL recto > patrol_max_straight_s con ángulo acumulado < straight_max_turn_deg
             if is_forward:
                 if self._patrol_straight_start is None:
                     self._patrol_straight_start = now
-                # si hubo giro, reiniciar
-                if had_turn:
+                # calcular giros acumulados en ventana
+                try:
+                    acc_deg = self._accumulated_turn_deg(now)
+                except Exception:
+                    acc_deg = 1000.0  # si falla, asumir que sí hubo giro
+                is_straight = acc_deg < straight_max_deg
+                # si hubo giro grande reciente, se reflejará en acc_deg, no reiniciamos por cada mouse_dx pequeño
+                # solo reiniciar si no es recto (acumulado supera umbral)
+                if not is_straight:
                     self._patrol_straight_start = now
                 elif now - self._patrol_straight_start > max_straight:
                     self._patrol_straight_start = now
                     self._stuck_low_since = None
-                    self.stuck_total += 1
-                    self.stuck_by_time += 1
-                    turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
-                    turn = turn * self.rng.choice([-1, 1])
-                    act_time = Action(
-                        backward=True,
-                        mouse_dx=turn,
-                        jump=self.rng.random() < 0.5,
-                        state="STUCK_MANEUVER",
-                        stuck_reason="time",
-                    )
-                    self._last_action_forward = act_time.forward
-                    self._last_action_mouse_dx = act_time.mouse_dx
-                    return act_time
+                    self._start_stuck_maneuver("time")
+                    act_init2 = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="time")
+                    self._last_action_forward = act_init2.forward
+                    self._last_action_mouse_dx = act_init2.mouse_dx
+                    return act_init2
             else:
                 self._patrol_straight_start = None
 
@@ -366,13 +538,28 @@ class Policy:
         act = Action(forward=True, state=self.state.value)
         # turn cada intervalo
         if now - self.last_turn_t >= self.next_turn_interval:
-            act.mouse_dx = self._rand_yaw()
-            # clamp
-            act.mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, act.mouse_dx))
+            raw_yaw = self._rand_yaw()
+            # Si el giro es grande, marcar para sub-pasos y no clampear a max_step_counts
+            # En su lugar, lo hará el runner con is_large_turn
+            # Pero para no depender de max_step_counts, si raw_yaw es grande (>step), lo marcamos
+            try:
+                step_max = int(getattr(self.cfg, "stuck_turn_step_counts", 60))
+            except Exception:
+                step_max = 60
+            if abs(raw_yaw) > step_max:
+                act.mouse_dx = raw_yaw
+                act.is_large_turn = True
+            else:
+                act.mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, raw_yaw))
             self.last_turn_t = now
             self.next_turn_interval = self._rand_turn_interval()
             if act.mouse_dx != 0:
                 self.last_move_t = frame_t
+                # registrar giro para straight detection
+                try:
+                    self._update_turn_history(act.mouse_dx, now)
+                except Exception:
+                    pass
         # strafe ocasional
         if now - self.last_strafe_t >= self.next_strafe_interval:
             self.strafe_toggle *= -1

@@ -95,7 +95,12 @@ def run_agent_loop(
         clock=clock,
     )
     gsi_mgr = GSIStateManager(stale_after_s=15.0, clock=clock)
-    policy = Policy(effective_cfg, cfg.keys, rng=rng, clock=clock)
+    # pasar ancho captura para conversión deg->counts (FOV)
+    try:
+        cap_w = int(cfg.capture.width)
+    except Exception:
+        cap_w = 1280
+    policy = Policy(effective_cfg, cfg.keys, rng=rng, clock=clock, capture_width=cap_w)
     burst = BurstController(
         burst_max=effective_cfg.burst_max,
         shot_interval_ms=effective_cfg.shot_interval_ms,
@@ -195,8 +200,82 @@ def run_agent_loop(
                 controller.tap(cfg.keys.jump, 0.05)
             except Exception:
                 pass
-        # mouse
-        if action.mouse_dx != 0 or action.mouse_dy != 0:
+        # mouse: manejo de giro grande por sub-pasos (independiente de FPS y sin recorte max_step_counts)
+        if getattr(action, "is_large_turn", False) and (action.mouse_dx != 0 or action.mouse_dy != 0):
+            total_dx = int(action.mouse_dx)
+            total_dy = int(action.mouse_dy)
+            # si hay dy, tratar similar (aunque normalmente solo yaw)
+            # por ahora solo manejamos dx, dy se aplica igual por sub-pasos si es grande
+            try:
+                step_max = int(getattr(effective_cfg, "stuck_turn_step_counts", 60))
+            except Exception:
+                step_max = 60
+            try:
+                delay_s = float(getattr(effective_cfg, "stuck_turn_step_delay_ms", 10)) / 1000.0
+            except Exception:
+                delay_s = 0.01
+
+            def _abort_check():
+                # emergencia
+                if emergency and getattr(emergency, "triggered", False):
+                    return True
+                # foco
+                try:
+                    if not is_cs2_foreground(cfg.game.window_title, focus_check):
+                        return True
+                except Exception:
+                    pass
+                return False
+
+            # helper para ejecutar un eje
+            def _do_axis(total):
+                if total == 0:
+                    return
+                sign = 1 if total > 0 else -1
+                remaining = abs(total)
+                while remaining > 0:
+                    if _abort_check():
+                        # abortar giro, liberar y salir
+                        try:
+                            release_all()
+                        except Exception:
+                            pass
+                        break
+                    chunk = min(step_max, remaining)
+                    chunk = chunk * sign
+                    try:
+                        if total_dx != 0:
+                            controller.mouse_move(chunk, 0)
+                        else:
+                            controller.mouse_move(0, chunk)
+                    except Exception:
+                        # si falla por foco/emergencia, abortar
+                        if _abort_check():
+                            break
+                    remaining -= abs(chunk)
+                    # esperar con chequeo de emergencia
+                    if delay_s > 0:
+                        try:
+                            if emergency and hasattr(emergency, "wait"):
+                                # esperar interrumpible
+                                if emergency.wait(timeout=delay_s):
+                                    break
+                                # también chequear foco tras espera
+                                if _abort_check():
+                                    break
+                            else:
+                                time.sleep(delay_s)
+                                if _abort_check():
+                                    break
+                        except Exception:
+                            time.sleep(delay_s)
+
+            # ejecutar dx y dy (normalmente solo dx)
+            if total_dx != 0:
+                _do_axis(total_dx)
+            if total_dy != 0:
+                _do_axis(total_dy)
+        elif action.mouse_dx != 0 or action.mouse_dy != 0:
             # clamp ya hecho en policy, pero controller también hace clamp
             try:
                 controller.mouse_move(action.mouse_dx, action.mouse_dy)
