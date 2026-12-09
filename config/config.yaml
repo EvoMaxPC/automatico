@@ -78,8 +78,12 @@ agent:
   stuck_turn_deg_min: 90
   stuck_turn_deg_max: 180
   stuck_maneuver_max_s: 2.5
-  stuck_turn_step_counts: 60
-  stuck_turn_step_delay_ms: 10
+  stuck_turn_step_counts: 300
+  stuck_turn_step_delay_ms: 30
+  stuck_min_progress_units: 60.0
+  stuck_pos_window_s: 1.0
+  stuck_pos_min_units: 20.0
+  explore_cell_units: 128
   # FOV horizontal para conversión grados->counts:
   # px_por_grado = capture.width / fov_h_deg
   # counts_por_grado = counts_per_px * px_por_grado

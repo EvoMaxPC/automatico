@@ -19,7 +19,7 @@ from cs2bot.safety import assert_safe_environment
 
 logger = logging.getLogger(__name__)
 
-MAX_MOUSE_STEP = 200
+MAX_MOUSE_STEP = 500
 
 
 def _get_user32_focus():
