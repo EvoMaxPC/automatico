@@ -65,7 +65,9 @@ def deg_to_counts(deg: float, fov_h_deg: float, capture_width: int, counts_per_p
     Ej: width 1280, fov 106° => f≈482 px, px/deg≈8.42, con counts_per_px 4.0 => ~33.7 counts/deg,
     135° => ~4535 counts. Si counts_per_px es None, retorna 0.
     """
-    if counts_per_px is None or fov_h_deg <= 0 or capture_width <= 0:
+    if counts_per_px is None:
+        raise ValueError("counts_per_px es None: falta calibración; config.yaml debe tener counts_per_px_x/y = 4.0")
+    if fov_h_deg <= 0 or capture_width <= 0:
         return 0
     import math
     f_px = (capture_width / 2.0) / math.tan(math.radians(fov_h_deg / 2.0))

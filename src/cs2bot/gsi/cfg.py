@@ -36,7 +36,6 @@ _CFG_TEMPLATE = '''"cs2bot"
         "player_weapons" "1"
         "player_match_stats" "1"
         "player_position" "1"
-        "player_forward" "1"
     }}
 }}
 '''

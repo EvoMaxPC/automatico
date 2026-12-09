@@ -745,7 +745,7 @@ def gsi_probe(
     cfg = _load(config_path)
     from cs2bot.gsi.server import GSIServer
 
-    typer.echo(f"Probando GSI {seconds}s en http://{cfg.gsi.host}:{cfg.gsi.port} — verificá que el .cfg nuevo (con player_position/forward) esté copiado en game/csgo/cfg")
+    typer.echo(f"Probando GSI {seconds}s en http://{cfg.gsi.host}:{cfg.gsi.port} — verificá que el .cfg nuevo (con player_position) esté copiado en game/csgo/cfg")
     seen_pos = 0
     seen_fwd = 0
     total = 0

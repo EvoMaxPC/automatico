@@ -168,13 +168,12 @@ class Policy:
 
     def _deg_to_counts(self, deg: float) -> int:
         """Helper para convertir grados a counts usando FOV y capture_width."""
-        try:
-            from cs2bot.agent.aim import deg_to_counts
-            cpx = getattr(self.cfg, "counts_per_px_x", None)
-            fov = getattr(self.cfg, "fov_h_deg", 106.0)
-            return deg_to_counts(deg, fov, self._capture_width, cpx)
-        except Exception:
-            return int(round(deg * 10))  # fallback grueso
+        from cs2bot.agent.aim import deg_to_counts
+        cpx = getattr(self.cfg, "counts_per_px_x", None)
+        if cpx is None:
+            raise RuntimeError(f"counts_per_px_x es None: falta calibración; config.yaml debe tener counts_per_px_x/y (actual {cpx}); si no hay runs/calibration.json, usar config valor 4.0")
+        fov = getattr(self.cfg, "fov_h_deg", 106.0)
+        return deg_to_counts(deg, fov, self._capture_width, cpx)
 
     def _counts_to_deg(self, counts: int) -> float:
         try:
@@ -223,13 +222,8 @@ class Policy:
             pass
         self._stuck_turn_deg = deg
         counts = self._deg_to_counts(abs(deg))
-        # fallback si counts_per_px no calibrado (None) => usar counts clásicos
         if counts == 0:
-            try:
-                c = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
-                counts = c
-            except Exception:
-                counts = 400
+            raise RuntimeError("deg_to_counts devolvió 0: revisar FOV/capture_width/counts_per_px")
         self._stuck_turn_counts = counts
         if deg < 0:
             self._stuck_turn_counts = -self._stuck_turn_counts
