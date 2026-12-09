@@ -42,11 +42,11 @@ def build_report_md(exp_dir: Path, summary: dict, rows: list[dict]) -> str:
     lines.append("")
     if rows:
         # tabla episodios: episode, kills, shots, fps, etc.
-        header = ["ep", "kills", "deaths", "assists", "shots", "kills/shot?", "FPS", "atascos", "med err_x"]
+        header = ["ep", "kills", "deaths", "assists", "shots", "kills/shot?", "FPS", "stuck_total", "by_time/by_motion", "med err_x"]
         lines.append("| " + " | ".join(header) + " |")
         lines.append("| " + " | ".join(["---"]*len(header)) + " |")
         for r in rows:
-            lines.append(f"| {r.get('episode')} | {r.get('kills')} | {r.get('deaths')} | {r.get('assists')} | {r.get('shots')} | {r.get('shots_per_kill')} | {r.get('fps')} | {r.get('stuck')} | {r.get('median_err_x_engage')} |")
+            lines.append(f"| {r.get('episode')} | {r.get('kills')} | {r.get('deaths')} | {r.get('assists')} | {r.get('shots')} | {r.get('shots_per_kill')} | {r.get('fps')} | {r.get('stuck_total')} | {r.get('stuck_by_time')}/{r.get('stuck_by_motion')} | {r.get('median_err_x_engage')} |")
         lines.append("")
     lines.append("## Resumen (media ± std, min/max)")
     lines.append("")
@@ -58,7 +58,7 @@ def build_report_md(exp_dir: Path, summary: dict, rows: list[dict]) -> str:
             if mean is None:
                 continue
             # solo mostrar algunas clave para brevedad, pero incluir todas numéricas
-            lines.append(f"| {k} | {mean} | {v.get('std')} | {v.get('min')} | {v.get('max')} | {v.get('count')} |")
+            lines.append(f"| {k} | {mean} | {v.get('std')} | {v.get('min')} | {v.get('max')} | {v.get('n')} |")
         lines.append("")
     lines.append(f"Artifacts en `{exp_dir}`")
     return "\n".join(lines)
@@ -95,8 +95,26 @@ def compare_summaries(dir_a: Path, dir_b: Path) -> str:
     # aviso si <3 episodios
     n_a = meta_a.get("episodes_completed", meta_a.get("episodes", 0))
     n_b = meta_b.get("episodes_completed", meta_b.get("episodes", 0))
+    low_n_metrics = []
+    try:
+        for k in all_keys:
+            na = stats_a.get(k, {}).get("n", 0)
+            nb = stats_b.get(k, {}).get("n", 0)
+            # considerar solo métricas con al menos un mean (comparables)
+            va = stats_a.get(k, {}).get("mean")
+            vb = stats_b.get(k, {}).get("mean")
+            if va is None and vb is None:
+                continue
+            if (isinstance(na, int) and na < 3) or (isinstance(nb, int) and nb < 3):
+                low_n_metrics.append(k)
+    except Exception:
+        pass
     if (isinstance(n_a, int) and n_a < 3) or (isinstance(n_b, int) and n_b < 3):
         lines.append("> ⚠️ Menos de 3 episodios por lado, la comparación no es confiable.")
+        lines.append("")
+    if low_n_metrics:
+        # mostrar métricas con n<3
+        lines.append(f"> ⚠️ Métricas con n<3 en algún lado (poco confiables): {', '.join(sorted(low_n_metrics)[:10])}{'...' if len(low_n_metrics)>10 else ''}")
         lines.append("")
     lines.append(f"**A:** `{dir_a}` ({n_a} ep)  ")
     lines.append(f"**B:** `{dir_b}` ({n_b} ep)  ")
