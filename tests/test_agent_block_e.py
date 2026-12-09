@@ -157,7 +157,7 @@ def test_runner_log_contains_conf_and_size(tmp_path):
     # verificar log.jsonl tiene nuevos campos
     log_path = out_dir / "log.jsonl"
     assert log_path.exists()
-    lines = log_path.read_text().strip().split("\n")
+    lines = log_path.read_text(encoding="utf-8").strip().split("\n")
     assert len(lines) > 0
     entry = json.loads(lines[0])
     assert "target_conf" in entry
@@ -171,7 +171,7 @@ def test_runner_log_contains_conf_and_size(tmp_path):
     assert has_best
 
     # resumen debe tener episodios y acquire_timeouts
-    txt = (out_dir / "resumen.txt").read_text()
+    txt = (out_dir / "resumen.txt").read_text(encoding="utf-8")
     assert "episodios" in txt.lower()
     assert "media" in txt.lower()
     assert "Acquire timeouts" in txt
@@ -213,9 +213,19 @@ def test_runner_resumen_episodios(tmp_path):
             self.i+=1
             return r
     fake_gsi = type("G", (), {"latest": lambda self: type("GS", (), {"player": type("P", (), {"state": type("S", (), {"health":100})(), "weapons": {"0": type("W", (), {"ammo_clip":30})()}}), "map":None, "round":None})()})()
-    # Use real GSI manager with fake latest that returns proper GameState? Simplify to use FakeGSI from previous
-    from tests.test_agent_block_c import FakeGSI as FGSI
-    fake_gsi = FGSI()
+    # helper local en vez de `from tests...` que falla en Windows con layout distinto
+    # (antes: from tests.test_agent_block_c import FakeGSI)
+    class _LocalFakeGSI:
+        def __init__(self, health=100, ammo_clip=30):
+            self.health = health
+            self.ammo_clip = ammo_clip
+        def latest(self):
+            from cs2bot.gsi.models import GameState, Player, PlayerState, Weapon
+            w = Weapon(name="weapon_glock", type="Pistol", ammo_clip=self.ammo_clip, ammo_reserve=90, state="active")
+            ps = PlayerState(health=self.health, armor=50)
+            pl = Player(steamid="1", name="test", team="CT", state=ps, weapons={"weapon_0": w}, match_stats={})
+            return GameState(player=pl, map=None, round=None, provider=None, auth=None)
+    fake_gsi = _LocalFakeGSI()
     class FakeCtrl:
         def key_down(self, n): pass
         def key_up(self, n): pass
@@ -233,7 +243,7 @@ def test_runner_resumen_episodios(tmp_path):
         cfg=cfg, capture=FakeCap(frames), detector=FakeDet(seq), controller=FakeCtrl(), gsi_server=fake_gsi,
         output_dir=out_dir, seconds=0.6, dry_run=True, emergency=type("E", (), {"triggered": False})(), clock=clock, focus_check=lambda: True
     )
-    txt = (out_dir / "resumen.txt").read_text()
+    txt = (out_dir / "resumen.txt").read_text(encoding="utf-8")
     # debe contener por estado episodios y media/max
     assert "PATROL" in txt
     assert "episodios" in txt
@@ -250,7 +260,7 @@ def test_config_counts_and_ratio():
     assert cfg.agent.counts_per_px_y == 4.0
     assert cfg.agent.calibration_ratio_thresh == 1.2
     # comentarios en yaml
-    txt = pathlib.Path("config/config.yaml").read_text()
+    txt = pathlib.Path("config/config.yaml").read_text(encoding="utf-8")
     assert "4.0" in txt
     assert "3.7-4.5" in txt or "3,7" in txt or "agent-calibrate" in txt
 
