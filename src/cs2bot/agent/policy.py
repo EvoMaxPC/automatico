@@ -20,6 +20,8 @@ class StateName(str, Enum):
     ENGAGE = "ENGAGE"
     SEARCH = "SEARCH"
     RELOAD = "RELOAD"
+    STUCK_MANEUVER = "STUCK_MANEUVER"
+    REACT = "REACT"
 
 
 @dataclass
@@ -44,6 +46,10 @@ class Action:
     aim_reason: str | None = None  # diagnóstico puntería
     det_age_frames: int | None = None
     coasting: bool = False
+    lead_dx: float = 0.0
+    lead_dy: float = 0.0
+    is_far: bool = False
+    crouch_far: bool = False
 
 
 class Policy:
@@ -119,6 +125,20 @@ class Policy:
         self._pre_stuck_frame_hash: str | None = None
         self._pre_stuck_motion: float | None = None
         self._stuck_retry_count: int = 0
+        # BLOQUE2 combate: ammo max por arma, crouch, lead
+        self._ammo_max_by_weapon: dict[str,int] = {}
+        self._crouching: bool = False
+        self._last_engage_t: float | None = None
+        # BLOQUE3 REACT/SEARCH/PATROL
+        self._last_health: int | None = None
+        self._react_cooldown_until: float = 0.0
+        self._react_until: float | None = None
+        self._react_original_deg: float | None = None
+        self._search_side: int = 1
+        self._last_patrol_look: float = self.clock()
+        self._stuck_last_time: float | None = None
+        self._stuck_last_side: int = 1
+        self.react_count: int = 0
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -158,6 +178,12 @@ class Policy:
         self._stuck_seq_start = now
         self._stuck_phase = "retreat"
         self._stuck_phase_start = now
+        # memoria atasco alternar lado si repetido <10s
+        try:
+            if getattr(self.cfg, 'look_around_enabled', True):
+                pass
+        except Exception:
+            pass
         # elegir ángulo aleatorio
         try:
             dmin = int(getattr(self.cfg, "stuck_turn_deg_min", 90))
@@ -165,9 +191,22 @@ class Policy:
         except Exception:
             dmin, dmax = 90, 180
         deg = float(self.rng.randint(dmin, dmax))
-        # signo aleatorio
-        if self.rng.choice([True, False]):
-            deg = -deg
+        # alternar lado si último atasco <10s
+        try:
+            if self._stuck_last_time is not None and (now - self._stuck_last_time) < 10.0:
+                deg = abs(deg) * (-self._stuck_last_side)
+            else:
+                if self.rng.choice([True, False]):
+                    deg = -deg
+        except Exception:
+            if self.rng.choice([True, False]):
+                deg = -deg
+        # guardar memoria
+        try:
+            self._stuck_last_time = now
+            self._stuck_last_side = 1 if deg>0 else -1
+        except Exception:
+            pass
         self._stuck_turn_deg = deg
         counts = self._deg_to_counts(abs(deg))
         # fallback si counts_per_px no calibrado (None) => usar counts clásicos
@@ -285,6 +324,81 @@ class Policy:
                 self.reload_until = None
                 self._transition(StateName.PATROL)
 
+        # actualizar max ammo por arma para recarga proactiva
+        try:
+            wname = getattr(agent_state, 'weapon_name', None) or getattr(agent_state, 'weapon', None)
+            ammo = getattr(agent_state, 'ammo_clip', None)
+            if wname and ammo is not None:
+                cur_max = self._ammo_max_by_weapon.get(wname, 0)
+                if ammo > cur_max:
+                    self._ammo_max_by_weapon[wname]=int(ammo)
+                # recarga proactiva si ammo <= frac*max
+                try:
+                    frac = float(getattr(self.cfg, 'reload_below_frac', 0.25))
+                    maxv = self._ammo_max_by_weapon.get(wname)
+                    if maxv and maxv>0 and ammo <= frac*maxv and ammo is not None:
+                        if not target and not confirmed_tracks:
+                            self._transition(StateName.RELOAD)
+                            self.reload_until = now + 2.0
+                            return Action(reload=True, state=self.state.value, fire_reason="reloading")
+                except Exception:
+                    pass
+        except Exception:
+            pass
+        # REACT por daño: si health baja
+        try:
+            if getattr(self.cfg, 'react_enabled', True):
+                health = getattr(agent_state, 'health', None)
+                if health is not None and self._last_health is not None:
+                    if health < self._last_health and now >= self._react_cooldown_until:
+                        # daño detectado
+                        self.react_count += 1
+                        self._transition(StateName.REACT)
+                        self._react_until = now + float(getattr(self.cfg,'react_max_s',2.0))
+                        self._react_cooldown_until = now + float(getattr(self.cfg,'react_cooldown_s',3.0))
+                        # REACT: giro 180 deg sub-pasos
+                        deg = 180.0
+                        counts = self._deg_to_counts(deg)
+                        if counts==0:
+                            counts=400
+                        # alternar lado si último atasco <10s? usar memoria atasco
+                        try:
+                            if self._stuck_last_time and (now - self._stuck_last_time) < 10.0:
+                                counts = -counts
+                        except Exception:
+                            pass
+                        self._react_original_deg = deg
+                        act_react = Action(mouse_dx=counts, is_large_turn=True, state=self.state.value, fire_reason="no_target")
+                        self._last_health = health
+                        self._last_action_forward = act_react.forward
+                        self._last_action_mouse_dx = act_react.mouse_dx
+                        return act_react
+                if health is not None:
+                    self._last_health = health
+        except Exception:
+            pass
+        # manejo estado REACT timeout
+        try:
+            if self.state == StateName.REACT:
+                if self._react_until and now < self._react_until:
+                    # seguir girando? ya giramos, esperar
+                    return Action(state=self.state.value, fire_reason="no_target")
+                else:
+                    self._transition(StateName.SEARCH)
+                    self.search_until = now + float(getattr(self.cfg,'search_max_s',2.5))
+                    # SEARCH barrido ±60 lado err_x o aleatorio
+                    try:
+                        side = getattr(self,'_search_side',1)
+                        deg = float(getattr(self.cfg,'search_sweep_deg',60))
+                        counts = self._deg_to_counts(deg)
+                        act_s = Action(mouse_dx=counts*side, is_large_turn=True, state=self.state.value, fire_reason="no_target", aim_reason="aim")
+                        self._last_action_forward=act_s.forward
+                        self._last_action_mouse_dx=act_s.mouse_dx
+                        return act_s
+                    except Exception:
+                        pass
+        except Exception:
+            pass
         # Check reload condition: ammo_clip ==0 y no hay blanco cercano confirmado
         # fix: ammo_clip=None (GSI viejo/faltante) no debe disparar reload ni romper
         if agent_state.ammo_clip is not None and agent_state.ammo_clip == 0:
@@ -374,10 +488,32 @@ class Policy:
             # hay blanco confirmado -> ENGAGE normal
             self._transition(StateName.ENGAGE)
             self.last_target = target
-            # calcular error
+            self._last_engage_t = now
+            # calcular error con predicción lead
             from cs2bot.agent.aim import aim_point, should_fire
 
             aim_x, aim_y = aim_point(target.det, self.cfg.aim_height_frac)
+            # lead predicción
+            lead_dx=lead_dy=0.0
+            try:
+                if getattr(self.cfg,'lead_enabled',True) and _det_age==0:
+                    settle_ms = int(getattr(self.cfg,'aim_settle_ms',80))
+                    lat_ms = float(getattr(self.cfg,'latency_comp_ms',30))
+                    dt = (lat_ms+settle_ms)/1000.0
+                    vx = float(getattr(target,'vel_x',0.0))
+                    vy = float(getattr(target,'vel_y',0.0))
+                    lead_dx = vx * dt
+                    lead_dy = vy * dt
+                    max_lead = float(getattr(self.cfg,'lead_max_px',80))
+                    # clamp
+                    mag = (lead_dx**2+lead_dy**2)**0.5
+                    if mag > max_lead and mag>0:
+                        scale = max_lead/mag
+                        lead_dx*=scale; lead_dy*=scale
+                    aim_x += lead_dx
+                    aim_y += lead_dy
+            except Exception:
+                pass
             err_x = aim_x - self.cfg.crosshair_xy[0]
             err_y = aim_y - self.cfg.crosshair_xy[1]
             # determinar aim_reason y movimiento sin recorte ciego
@@ -431,8 +567,31 @@ class Policy:
                             aim_reason = "deadzone"
                         else:
                             aim_reason = "aim"
-            # fuego con diagnóstico fire_reason
-            can_fire_tolerance = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
+            # determinar si es far por ancho caja
+            is_far=False
+            try:
+                far_thr=int(getattr(self.cfg,'far_box_w_px',28))
+                if target.det.width < far_thr:
+                    is_far=True
+            except Exception:
+                pass
+            # fuego con diagnóstico fire_reason (incluye tolerancia boost para far)
+            boost=0
+            try:
+                if is_far:
+                    boost=int(getattr(self.cfg,'far_tolerance_boost_px',4))
+            except Exception:
+                pass
+            # calcular tolerancia con boost
+            # should_fire con min_tolerance+boost si far
+            try:
+                min_tol = int(getattr(self.cfg,'fire_min_tolerance_px',6))
+                if is_far:
+                    min_tol += boost
+            except Exception:
+                min_tol=6+boost
+            can_fire_tolerance = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, min_tol)
+            # para far, usar tap: si firing, no usar burst continuo? mantenemos burst pero documentamos far
             fire_reason = None
             if agent_state.ammo_clip is not None and agent_state.ammo_clip == 0:
                 fire_reason = "ammo_empty"
@@ -450,6 +609,9 @@ class Policy:
             else:
                 fire_reason = "fire"
                 can_fire = True
+                if is_far:
+                    # far se considera tap, pero igual dispara
+                    pass
             # si estamos en waiting_settle o deadzone, no disparar con stale? pero spec dice solo coasting no dispara
             # mantener can_fire según tolerancia; si aim_reason waiting_settle, no disparar por precaución
             if aim_reason == "waiting_settle":
@@ -457,6 +619,15 @@ class Policy:
                 can_fire = False
                 if fire_reason == "fire":
                     fire_reason = "stale_track"
+            # crouch far: agacharse si lejos y flag
+            crouch_flag=False
+            try:
+                if getattr(self.cfg,'crouch_far_enabled',False) and is_far:
+                    crouch_flag=True
+                    self._crouching=True
+            except Exception:
+                pass
+            # si salimos de ENGAGE luego se suelta en siguiente update, pero aquí forzamos crouch
             # strafe en ENGAGE
             strafe_dir = 0
             allow_strafe = True
@@ -469,6 +640,7 @@ class Policy:
             act_engage = Action(
                 left=(strafe_dir == -1),
                 right=(strafe_dir == 1),
+                crouch=crouch_flag,
                 mouse_dx=dx,
                 mouse_dy=dy,
                 fire=can_fire,
@@ -478,19 +650,31 @@ class Policy:
                 target_id=target.id,
                 det_age_frames=_det_age,
                 coasting=False,
+                lead_dx=lead_dx,
+                lead_dy=lead_dy,
+                is_far=is_far,
+                crouch_far=crouch_flag,
             )
             self._last_action_forward = act_engage.forward
             self._last_action_mouse_dx = act_engage.mouse_dx
             return act_engage
 
-        # SEARCH timeout
+        # SEARCH barrido ±60 lado err_x luego PATROL
         if self.state == StateName.SEARCH:
             if self.search_until and now >= self.search_until:
                 self._transition(StateName.PATROL)
             else:
-                mouse_dx = self.search_dir * 100
-                mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, mouse_dx))
-                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target", aim_reason="aim")
+                try:
+                    sweep_deg=float(getattr(self.cfg,'search_sweep_deg',60))
+                    cnt=self._deg_to_counts(sweep_deg)
+                    if cnt==0:
+                        cnt=100
+                except Exception:
+                    cnt=100
+                mouse_dx = self.search_dir * cnt
+                # si grande usar large_turn para no recorte
+                is_large = abs(mouse_dx) > 60
+                act_s = Action(mouse_dx=mouse_dx, is_large_turn=is_large, state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target", aim_reason="aim")
                 self._last_action_forward = act_s.forward
                 self._last_action_mouse_dx = act_s.mouse_dx
                 return act_s
@@ -767,10 +951,41 @@ class Policy:
                 self._patrol_straight_start = None
 
 
+        # soltar crouch si salimos de ENGAGE
+        try:
+            if self._crouching and self.state != StateName.ENGAGE:
+                self._crouching=False
+        except Exception:
+            pass
+        # PATROL look around cada 6s
+        try:
+            if getattr(self.cfg,'look_around_enabled',True) and self.state==StateName.PATROL:
+                interval=float(getattr(self.cfg,'look_around_every_s',6.0))
+                if (now - self._last_patrol_look) >= interval:
+                    sweep_deg=float(getattr(self.cfg,'look_around_sweep_deg',40))
+                    counts=self._deg_to_counts(sweep_deg)
+                    # alternar lado
+                    side = 1 if getattr(self,'_look_side',1)==1 else -1
+                    self._look_side = -side
+                    self._last_patrol_look=now
+                    # si toca girar, hacerlo como large_turn si grande
+                    act_look=Action(forward=True, mouse_dx=counts*side, is_large_turn=(abs(counts)>60), state=self.state.value, fire_reason="no_target", aim_reason="aim")
+                    try:
+                        self._update_turn_history(act_look.mouse_dx, now)
+                    except Exception:
+                        pass
+                    self.last_move_t=frame_t
+                    self._last_action_forward=act_look.forward
+                    self._last_action_mouse_dx=act_look.mouse_dx
+                    return act_look
+        except Exception:
+            pass
         # PATROL default
-        self._transition(StateName.PATROL) if self.state not in (StateName.PATROL, StateName.ENGAGE, StateName.SEARCH, StateName.ACQUIRE, StateName.RELOAD, StateName.DEAD) else None
+        self._transition(StateName.PATROL) if self.state not in (StateName.PATROL, StateName.ENGAGE, StateName.SEARCH, StateName.ACQUIRE, StateName.RELOAD, StateName.DEAD, StateName.STUCK_MANEUVER, StateName.REACT) else None
         # mantener forward
         act = Action(forward=True, state=self.state.value, fire_reason="no_target")
+        if getattr(self,'_crouching',False):
+            act.crouch=True
         # turn cada intervalo
         if now - self.last_turn_t >= self.next_turn_interval:
             raw_yaw = self._rand_yaw()

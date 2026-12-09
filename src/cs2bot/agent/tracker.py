@@ -18,6 +18,11 @@ class Track:
     confirmed: bool = False
     age: int = 1
     last_update_t: float = 0.0
+    vel_x: float = 0.0
+    vel_y: float = 0.0
+    _last_cx: float | None = None
+    _last_cy: float | None = None
+    _last_t: float | None = None
 
 
 class Tracker:
@@ -41,6 +46,7 @@ class Tracker:
         self._tracks: list[Track] = []
         self._next_id = 1
         self._current_target_id: int | None = None
+        self._last_switch_t: float = 0.0
 
     @property
     def tracks(self) -> list[Track]:
@@ -62,11 +68,14 @@ class Tracker:
             for d in dets:
                 if d.conf >= self.conf_acquire:
                     tr = Track(id=self._next_id, det=d, hits=1, misses=0, confirmed=(1 >= self.confirm_frames), last_update_t=now)
+                    try:
+                        cx,cy=d.center
+                        tr._last_cx=cx; tr._last_cy=cy; tr._last_t=now
+                    except Exception:
+                        pass
                     if tr.confirmed:
-                        # si confirm_frames==1, ya confirmado
                         pass
                     else:
-                        # si confirm requiere 1 frame, ya confirmado; else no
                         tr.confirmed = tr.hits >= self.confirm_frames
                     self._next_id += 1
                     self._tracks.append(tr)
@@ -119,6 +128,26 @@ class Tracker:
                     # pérdida temporal
                     tr.misses += 1
                     continue
+            # velocidad suavizada
+            try:
+                from cs2bot.agent.aim import aim_point as _ap
+                # usar aim_point con 0.15 para consistencia
+                cur_cx, cur_cy = d.center
+                prev_cx = tr.det.center[0] if hasattr(tr.det, 'center') else (tr.det.x1+tr.det.x2)/2
+                prev_cy = tr.det.center[1] if hasattr(tr.det, 'center') else (tr.det.y1+tr.det.y2)/2
+                # si tenemos último tiempo, calcular vel
+                dt = now - (tr._last_t if tr._last_t is not None else now)
+                if dt > 0.001:
+                    vx_raw = (cur_cx - (tr._last_cx if tr._last_cx is not None else prev_cx)) / dt
+                    vy_raw = (cur_cy - (tr._last_cy if tr._last_cy is not None else prev_cy)) / dt
+                    alpha=0.5
+                    tr.vel_x = tr.vel_x* (1-alpha) + vx_raw*alpha if tr.hits>0 else vx_raw
+                    tr.vel_y = tr.vel_y* (1-alpha) + vy_raw*alpha if tr.hits>0 else vy_raw
+                tr._last_cx = cur_cx
+                tr._last_cy = cur_cy
+                tr._last_t = now
+            except Exception:
+                pass
             tr.det = d
             tr.hits += 1
             tr.misses = 0
@@ -143,6 +172,11 @@ class Tracker:
                 d = dets[di]
                 if d.conf >= self.conf_acquire:
                     tr = Track(id=self._next_id, det=d, hits=1, misses=0, confirmed=(1 >= self.confirm_frames), last_update_t=now)
+                    try:
+                        cx,cy=d.center
+                        tr._last_cx=cx; tr._last_cy=cy; tr._last_t=now
+                    except Exception:
+                        pass
                     if tr.hits >= self.confirm_frames:
                         tr.confirmed = True
                     self._next_id += 1
@@ -155,35 +189,81 @@ class Tracker:
         crosshair_xy: list[int],
         aim_height_frac: float,
         hysteresis_frac: float = 0.30,
+        switch_target_px: int | None = None,
+        target_hold_s: float | None = None,
+        clock=None,
     ) -> Track | None:
-        """Selecciona blanco confirmado más cercano con histéresis."""
+        """Selecciona blanco confirmado más cercano con histéresis y preferencia caja grande."""
         if not self.confirmed_tracks:
             return None
-        # función distancia
+        # función distancia y area
         def dist(t: Track) -> float:
             from cs2bot.agent.aim import aim_point
-
             ax, ay = aim_point(t.det, aim_height_frac)
             dx = ax - crosshair_xy[0]
             dy = ay - crosshair_xy[1]
             return (dx * dx + dy * dy) ** 0.5
-
-        # encontrar más cercano
+        def area(t: Track) -> float:
+            return max(0.0, t.det.width) * max(0.0, t.det.height)
+        # candidatos ordenados por distancia
         candidates = sorted(self.confirmed_tracks, key=lambda t: dist(t))
-        best = candidates[0]
+        # preferencia caja grande si dentro de switch_target_px
+        if switch_target_px is not None and switch_target_px>0:
+            within = [c for c in candidates if dist(c) < switch_target_px]
+            if len(within) >= 2:
+                # entre los cercanos, preferir mayor area
+                within_sorted = sorted(within, key=lambda t: area(t), reverse=True)
+                # elegir largest within, pero mantener lógica histéresis posterior
+                # reemplaza best por largest within
+                best = within_sorted[0]
+            else:
+                best = candidates[0]
+        else:
+            best = candidates[0]
         if self._current_target_id is None:
             self._current_target_id = best.id
+            if target_hold_s is not None:
+                try:
+                    self._last_switch_t = (clock or self._clock)()
+                except Exception:
+                    self._last_switch_t = 0.0
             return best
-        # buscar current
         current = next((t for t in self._tracks if t.id == self._current_target_id and t.confirmed), None)
         if current is None:
             self._current_target_id = best.id
+            if target_hold_s is not None:
+                try:
+                    self._last_switch_t = (clock or self._clock)()
+                except Exception:
+                    pass
             return best
-        # histéresis: mantener actual salvo que best sea 30% más cerca
+        # histéresis temporal: no cambiar si hold no expiró
+        if target_hold_s is not None and target_hold_s>0:
+            try:
+                now = (clock or self._clock)()
+                last = getattr(self, '_last_switch_t', 0.0)
+                if (now - last) < target_hold_s:
+                    # mantener salvo que best sea mucho más cerca (30%) y además distinto
+                    d_best = dist(best)
+                    d_curr = dist(current)
+                    if best.id != current.id and d_best < d_curr * (1 - hysteresis_frac):
+                        # permitir switch si es mucho más cerca incluso en hold
+                        self._current_target_id = best.id
+                        self._last_switch_t = now
+                        return best
+                    return current
+            except Exception:
+                pass
+        # histéresis estándar
         d_best = dist(best)
         d_curr = dist(current)
         if best.id != current.id and d_best < d_curr * (1 - hysteresis_frac):
             self._current_target_id = best.id
+            try:
+                if target_hold_s is not None:
+                    self._last_switch_t = (clock or self._clock)()
+            except Exception:
+                pass
             return best
         return current
 

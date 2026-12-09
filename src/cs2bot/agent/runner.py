@@ -476,7 +476,10 @@ def run_agent_loop(
             tracker.update(dets_filt)
             confirmed = tracker.confirmed_tracks
             unconfirmed = [t for t in tracker.tracks if not t.confirmed]
-            target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac)
+            try:
+                target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac, switch_target_px=getattr(effective_cfg,'switch_target_px',40), target_hold_s=getattr(effective_cfg,'target_hold_s',0.6), clock=clock)
+            except TypeError:
+                target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac)
             # det_age / coasting para lazo cerrado
             try:
                 det_age_frames = int(target.misses) if target is not None and hasattr(target, "misses") else None
