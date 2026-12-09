@@ -741,9 +741,24 @@ def run_agent_loop(
                 stuck_window_frac_actual = float(getattr(policy, "_stuck_window_frac_actual", metrics_state.get("stuck_window_frac_actual", 0.0)))
             except Exception:
                 stuck_window_frac_actual = float(metrics_state.get("stuck_window_frac_actual", 0.0))
+            # F: campos adicionales para log.jsonl
+            try:
+                _turn_cmd = getattr(action, "turn_deg_commanded", None)
+                _turn_meas = getattr(action, "turn_deg_measured", None)
+                if _turn_meas is None and vision_yaw_deg is not None:
+                    _turn_meas = vision_yaw_deg
+                _yaw_est = getattr(policy, "yaw_est", None)
+                _explore_yaw = getattr(action, "explore_target_yaw", None)
+            except Exception:
+                _turn_cmd=None; _turn_meas=None; _yaw_est=None; _explore_yaw=None
             log_entry = {
                 "t": round(now - start_t, 3),
                 "state": action.state,
+                "stuck_reason": getattr(action, "stuck_reason", None),
+                "turn_deg_commanded": _turn_cmd,
+                "turn_deg_measured": _turn_meas,
+                "yaw_est": _yaw_est,
+                "explore_target_yaw": _explore_yaw,
                 "frame_seq": int(frame_seq) if 'frame_seq' in locals() else int(frame_count),
                 "frame_age_ms": float(frame_age_ms) if 'frame_age_ms' in locals() else 0.0,
                 "frame_hash": str(frame_hash) if 'frame_hash' in locals() else "",
@@ -776,6 +791,9 @@ def run_agent_loop(
                 "aim_reason": aim_reason_log,
                 "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
                 "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
+                "pos_x": (gsi_pos[0] if gsi_pos and len(gsi_pos)>=1 else None),
+                "pos_y": (gsi_pos[1] if gsi_pos and len(gsi_pos)>=2 else None),
+                "yaw": gsi_yaw,
                 "alive": agent_state.alive,
                 "ammo_clip": agent_state.ammo_clip,
                 "weapon": weapon_log,
@@ -951,6 +969,36 @@ def run_agent_loop(
         pass
     try:
         lines.append(f"max_racha_PATROL_forward_motion_bajo_umbral_s: {max_patrol_stuck_racha:.2f}")
+    except Exception:
+        pass
+    # F: giro medio comandado/medido, tiempo máximo trabado, atascos por motivo ya arriba
+    try:
+        # leer log.jsonl para calcular promedios si existe
+        import json as _js
+        lp = output_dir / "log.jsonl"
+        cmds=[]; meass=[]; max_trab=0.0
+        if lp.exists():
+            for line in lp.read_text(encoding="utf-8").splitlines():
+                try:
+                    e=_js.loads(line)
+                    if e.get("turn_deg_commanded") is not None:
+                        cmds.append(float(e["turn_deg_commanded"]))
+                    if e.get("turn_deg_measured") is not None:
+                        meass.append(float(e["turn_deg_measured"]))
+                except Exception:
+                    pass
+            # max trabado continuo: agrupar estados STUCK_MANEUVER
+            # usar state_time ya tiene total, pero queremos max continuo
+            # aproximar con max_racha o duraciones STUCK_MANEUVER
+            durs = state_durations.get("STUCK_MANEUVER",[])
+            if durs:
+                max_trab = max(durs)
+        if cmds:
+            lines.append(f"giro medio comandado: {sum(cmds)/len(cmds):.1f}° (n={len(cmds)})")
+        if meass:
+            lines.append(f"giro medio medido: {sum(meass)/len(meass):.1f}° (n={len(meass)})")
+        if max_trab>0:
+            lines.append(f"tiempo máximo trabado: {max_trab:.2f}s")
     except Exception:
         pass
     # diagnóstico fuego: conteo por fire_reason

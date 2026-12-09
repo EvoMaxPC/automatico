@@ -13,13 +13,17 @@ def _prep_frame(frame, ignore_zones=None):
         else:
             gray = small
         gray = gray.astype(np.float32)
-        # mask HUD zones? simple: zero out ignore_zones
         if ignore_zones:
             h, w = gray.shape
+            # usar media para no crear bordes duros que rompen phaseCorrelate
+            try:
+                mean_val = float(gray.mean())
+            except Exception:
+                mean_val = 128.0
             for zx in ignore_zones:
                 x0, y0, x1, y1 = zx
                 ix0, iy0, ix1, iy1 = int(x0*w), int(y0*h), int(x1*w), int(y1*h)
-                gray[iy0:iy1, ix0:ix1] = 0
+                gray[iy0:iy1, ix0:ix1] = mean_val
         return gray
     except Exception:
         return None
