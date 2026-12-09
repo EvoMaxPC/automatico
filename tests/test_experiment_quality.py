@@ -101,20 +101,20 @@ def test_columnas_nuevas_atasco_presentes(tmp_path):
         out_base.mkdir(parents=True)
         summary=run_experiment(cfg=cfg, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_base=out_base, name="coltest", episodes=1, episode_seconds=0.5, pause_seconds=0, clock=clock, emergency=FakeEmergency())
         exp_dir=list(out_base.glob("coltest_*"))[0]
-        cols=list(csv.DictReader(open(exp_dir/"episodes.csv")))[0].keys()
+        cols=list(csv.DictReader(open(exp_dir/"episodes.csv", newline="", encoding="utf-8")))[0].keys()
         for c in ["stuck_total","stuck_by_time","stuck_by_motion","stuck_maneuver_s","stats_reset"]:
             assert c in cols, f"falta columna {c}"
         assert "stuck" not in cols
         assert "stuck_time" not in cols
         # summary n
-        data=json.loads((exp_dir/"summary.json").read_text())
+        data=json.loads((exp_dir/"summary.json").read_text(encoding="utf-8"))
         for k,v in data["stats"].items():
             assert "n" in v
             assert "mean" in v
         # report
-        assert "stuck_total" in (exp_dir/"report.md").read_text() or "stuck" in (exp_dir/"report.md").read_text()
+        assert "stuck_total" in (exp_dir/"report.md").read_text(encoding="utf-8") or "stuck" in (exp_dir/"report.md").read_text(encoding="utf-8")
         # resumen.txt
-        txt=(exp_dir/"episode_01"/"resumen.txt").read_text()
+        txt=(exp_dir/"episode_01"/"resumen.txt").read_text(encoding="utf-8")
         assert "stuck_total:" in txt
         assert "stuck_by_time:" in txt
         assert "stuck_by_motion:" in txt
@@ -156,7 +156,7 @@ def test_reinicio_stats_null_y_reset(tmp_path):
         out_base=tmp_path / "runs2"
         out_base.mkdir(parents=True)
         summary=run_experiment(cfg=cfg, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_base=out_base, name="reset", episodes=1, episode_seconds=0.5, pause_seconds=0, clock=clock, emergency=FakeEmergency())
-        rows=list(csv.DictReader(open(list(out_base.glob("reset_*"))[0]/"episodes.csv")))
+        rows=list(csv.DictReader(open(list(out_base.glob("reset_*"))[0]/"episodes.csv", newline="", encoding="utf-8")))
         assert rows[0]["kills"] in ("", "None")
         assert rows[0]["stats_reset"] in ("True","true","1")
     finally:
@@ -183,7 +183,7 @@ def test_gsi_viejo_null(tmp_path):
         out_base=tmp_path / "runs3"
         out_base.mkdir(parents=True)
         summary=run_experiment(cfg=cfg, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_base=out_base, name="old", episodes=1, episode_seconds=0.5, pause_seconds=0, clock=clock, emergency=FakeEmergency())
-        rows=list(csv.DictReader(open(list(out_base.glob("old_*"))[0]/"episodes.csv")))
+        rows=list(csv.DictReader(open(list(out_base.glob("old_*"))[0]/"episodes.csv", newline="", encoding="utf-8")))
         assert rows[0]["kills"] in ("", "None")
         assert rows[0]["stats_reset"] in ("False","false","0")
     finally:
@@ -231,7 +231,7 @@ def test_damage_cambio_ronda_null(tmp_path):
         out_base=tmp_path / "runs4"
         out_base.mkdir(parents=True)
         summary=run_experiment(cfg=cfg, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_base=out_base, name="round", episodes=1, episode_seconds=0.5, pause_seconds=0, clock=clock, emergency=FakeEmergency())
-        rows=list(csv.DictReader(open(list(out_base.glob("round_*"))[0]/"episodes.csv")))
+        rows=list(csv.DictReader(open(list(out_base.glob("round_*"))[0]/"episodes.csv", newline="", encoding="utf-8")))
         assert rows[0]["damage"] in ("", "None")
     finally:
         runner_mod.CaptureThread=orig

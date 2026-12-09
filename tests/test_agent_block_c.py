@@ -304,7 +304,7 @@ def test_pause_by_window(tmp_path, monkeypatch):
         focus_check=focus_check,
     )
     # should have paused at least once -> resumen should contain pausas
-    txt = (out_dir / "resumen.txt").read_text()
+    txt = (out_dir / "resumen.txt").read_text(encoding="utf-8")
     assert "Pausas" in txt
 
 
@@ -423,7 +423,7 @@ def test_scenario_patrol_acquire_engage_search_patrol(tmp_path):
     cs2bot.agent.calibration.resolve_counts_per_px = orig_resolve
 
     # check log has all states
-    lines = (out_dir / "log.jsonl").read_text().strip().split("\n")
+    lines = (out_dir / "log.jsonl").read_text(encoding="utf-8").strip().split("\n")
     states = [json.loads(l)["state"] for l in lines]
     assert "PATROL" in states
     assert "ACQUIRE" in states or "ENGAGE" in states

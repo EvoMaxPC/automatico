@@ -141,7 +141,7 @@ def test_delta_kills_correct(tmp_path):
         assert len(exp_dirs)==1
         csv_path=exp_dirs[0] / "episodes.csv"
         assert csv_path.exists()
-        rows=list(csv.DictReader(open(csv_path)))
+        rows=list(csv.DictReader(open(csv_path, newline="", encoding="utf-8")))
         assert len(rows)==1
         assert rows[0]["kills"]=="0" or rows[0]["kills"]=="0.0" or int(float(rows[0]["kills"]))==0  # delta 0 porque no cambió
         # ahora probar con cambio: gsi que cambia entre start y end
@@ -163,7 +163,7 @@ def test_delta_kills_correct(tmp_path):
         cap2=FakeCapture()
         summary2=run_experiment(cfg=cfg, capture=cap2, detector=det, controller=ctrl, gsi_server=gsi2, output_base=out_base, name="testkills2", episodes=1, episode_seconds=0.5, pause_seconds=0, clock=clock2, emergency=FakeEmergency())
         exp_dirs2=list(out_base.glob("testkills2_*"))
-        rows2=list(csv.DictReader(open(exp_dirs2[0]/"episodes.csv")))
+        rows2=list(csv.DictReader(open(exp_dirs2[0]/"episodes.csv", newline="", encoding="utf-8")))
         assert int(float(rows2[0]["kills"]))==3
     finally:
         runner_mod.CaptureThread=orig
@@ -191,7 +191,7 @@ def test_f10_corta_y_completado_false(tmp_path):
         # debe haber guardado 0 episodios (corta antes de empezar)
         assert summary["meta"]["episodes_completed"] == 0
         csv_path = list(out_base.glob("f10test_*"))[0] / "episodes.csv"
-        rows=list(csv.DictReader(open(csv_path)))
+        rows=list(csv.DictReader(open(csv_path, newline="", encoding="utf-8")))
         assert len(rows)==0
         # también probar que se corta entre episodios: emergencia se activa después de 1er episodio
         class DelayedEmergency:
@@ -294,14 +294,14 @@ def test_csv_summary_columnas(tmp_path):
         exp_dir=list(out_base.glob("cols_*"))[0]
         csv_path=exp_dir / "episodes.csv"
         assert csv_path.exists()
-        reader=csv.DictReader(open(csv_path))
+        reader=csv.DictReader(open(csv_path, newline="", encoding="utf-8"))
         assert reader.fieldnames == EPISODE_CSV_COLUMNS
         rows=list(reader)
         assert len(rows)==2
         # summary.json structure
         sum_path=exp_dir / "summary.json"
         assert sum_path.exists()
-        data=json.loads(sum_path.read_text())
+        data=json.loads(sum_path.read_text(encoding="utf-8"))
         assert "meta" in data
         assert "stats" in data
         # stats debe tener mean/std/min/max
@@ -372,11 +372,11 @@ def test_kills_null_cuando_gsi_sin_estadisticas(tmp_path):
         out_base.mkdir(parents=True)
         summary=run_experiment(cfg=cfg, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_base=out_base, name="nullkills", episodes=1, episode_seconds=0.3, pause_seconds=0, clock=clock, emergency=FakeEmergency())
         exp_dir=list(out_base.glob("nullkills_*"))[0]
-        rows=list(csv.DictReader(open(exp_dir/"episodes.csv")))
+        rows=list(csv.DictReader(open(exp_dir/"episodes.csv", newline="", encoding="utf-8")))
         # kills debe ser null/empty
         assert rows[0]["kills"] in ("", "None", None) or rows[0]["kills"]==""
         # en json debe ser null
-        data=json.loads((exp_dir/"summary.json").read_text())
+        data=json.loads((exp_dir/"summary.json").read_text(encoding="utf-8"))
         # kills mean null
         assert data["stats"]["kills"]["mean"] is None
     finally:

@@ -206,7 +206,7 @@ def test_state_alive_and_ammo():
     assert s.alive is True
     assert s.has_gsi is False
     # with payload
-    payload = json.loads((Path("tests/fixtures/gsi_sample.json")).read_text())
+    payload = json.loads((Path("tests/fixtures/gsi_sample.json")).read_text(encoding="utf-8"))
     gs = parse_gamestate(payload)
     mgr.update(gs)
     s2 = mgr.get()
@@ -230,7 +230,7 @@ def test_state_stale():
         return fake_t[0]
 
     mgr = GSIStateManager(stale_after_s=15.0, clock=clock)
-    payload = json.loads((Path("tests/fixtures/gsi_sample.json")).read_text())
+    payload = json.loads((Path("tests/fixtures/gsi_sample.json")).read_text(encoding="utf-8"))
     gs = parse_gamestate(payload)
     mgr.update(gs)
     fake_t[0] += 16

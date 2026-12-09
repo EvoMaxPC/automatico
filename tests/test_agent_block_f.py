@@ -146,7 +146,7 @@ def test_a_pared_estatica_detecta_atasco_y_cuenta(tmp_path):
         result = run_agent_loop(cfg=cfg_full, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_dir=out_dir, seconds=3.0, dry_run=True, emergency=type("E",(),{"triggered": False})(), clock=clock2, focus_check=lambda: True)
     finally:
         runner_mod.CaptureThread = orig_ct
-    txt = (out_dir / "resumen.txt").read_text()
+    txt = (out_dir / "resumen.txt").read_text(encoding="utf-8")
     assert "Atascos:" in txt
     assert "stuck_total:" in txt
     assert "stuck_by_time:" in txt
@@ -256,7 +256,7 @@ def test_c_patrol_recto_forza_giro(tmp_path):
         result = run_agent_loop(cfg=cfg_full, capture=cap, detector=det, controller=ctrl, gsi_server=gsi, output_dir=out, seconds=2.5, dry_run=True, emergency=type("E",(),{"triggered": False})(), clock=clock2, focus_check=lambda: True)
     finally:
         runner_mod.CaptureThread = orig_ct
-    txt=(out / "resumen.txt").read_text()
+    txt=(out / "resumen.txt").read_text(encoding="utf-8")
     assert "atascos_por_tiempo" in txt
     assert "stuck_total:" in txt
     assert "stuck_by_time:" in txt
@@ -331,14 +331,14 @@ def test_e_log_y_resumen_contienen_campos(tmp_path):
         runner_mod.CaptureThread = orig_ct
     logp = out / "log.jsonl"
     assert logp.exists()
-    lines = logp.read_text().strip().split("\n")
+    lines = logp.read_text(encoding="utf-8").strip().split("\n")
     assert len(lines)>0
     for l in lines:
         entry = json.loads(l)
         assert "motion_score" in entry, "falta motion_score"
         assert "stuck_candidate" in entry
         assert "stuck_accum_s" in entry
-    txt=(out / "resumen.txt").read_text()
+    txt=(out / "resumen.txt").read_text(encoding="utf-8")
     assert "atascos_por_tiempo" in txt
     assert "stuck_total:" in txt
     assert "max_racha_PATROL_forward_motion_bajo_umbral_s" in txt
@@ -384,4 +384,3 @@ def test_ammo_clip_none_con_blanco_no_reload():
     # debe ir a ENGAGE, no RELOAD
     assert act.reload is False
     assert policy.state == StateName.ENGAGE
-
