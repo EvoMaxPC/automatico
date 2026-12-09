@@ -207,6 +207,7 @@ class AgentConfig(BaseModel):
     save_raw_enabled: bool = Field(default=True, description="Permitir save-raw")
     save_raw_interval_s: float = Field(default=0.7, ge=0.1, le=5.0)
     save_raw_max: int = Field(default=400, ge=1, le=5000)
+    expected_map: str = Field(default="de_dust2", description="Mapa esperado para preflight")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(

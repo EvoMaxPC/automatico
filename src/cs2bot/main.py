@@ -2826,6 +2826,61 @@ def detector_bench(
                 pass
 
 
+@app.command("preflight")
+def preflight(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    no_capture: bool = typer.Option(False, "--no-capture", help="No probar captura."),
+    no_gsi: bool = typer.Option(False, "--no-gsi", help="No probar GSI."),
+    weights: Path | None = typer.Option(None, "--weights", help="Ruta a modelo (opcional)."),
+) -> None:
+    """Chequeos antes de run/experiment."""
+    cfg = _load(config_path)
+    # deps opcionales capturadas, no fallar si no están
+    cap = None
+    gsi_srv = None
+    if not no_capture:
+        try:
+            from cs2bot.capture.screen import ScreenCapture
+            cap = ScreenCapture(cfg)
+        except Exception as e:
+            cap = None
+            typer.secho(f"Aviso captura no disponible: {e}", fg=typer.colors.YELLOW)
+    if not no_gsi:
+        try:
+            from cs2bot.gsi import GSIServer
+            gsi_srv = GSIServer(port=int(cfg.game.gsi_port), token=cfg.game.gsi_token)
+            gsi_srv.start()
+        except Exception as e:
+            gsi_srv = None
+            typer.secho(f"Aviso GSI no disponible: {e}", fg=typer.colors.YELLOW)
+    from cs2bot.preflight import run_preflight
+    try:
+        results = run_preflight(cfg, capture=cap, gsi_server=gsi_srv, weights_path=weights, no_capture=no_capture, no_gsi=no_gsi)
+    finally:
+        try:
+            if gsi_srv: gsi_srv.stop()
+        except Exception:
+            pass
+        try:
+            if cap: cap.close()
+        except Exception:
+            pass
+    header = f"{'Chequeo':<30} {'Estado':<10} {'Detalle'}"
+    typer.echo(header)
+    typer.echo("-"*len(header))
+    fails=0
+    for r in results:
+        status=r["status"]
+        col=typer.colors.GREEN if status=="OK" else (typer.colors.YELLOW if status=="ALERTA" else typer.colors.RED)
+        typer.secho(f"{r['name']:<30} {status:<10} {r['detail']}" + (f" -> {r['action']}" if r['action'] else ""), fg=col)
+        if status=="FALTA":
+            fails+=1
+    if fails:
+        typer.secho(f"\n{fails} chequeo(s) FALTA - corregir antes de run", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    typer.secho("\nPreflight OK", fg=typer.colors.GREEN)
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()

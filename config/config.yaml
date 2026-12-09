@@ -116,6 +116,7 @@ agent:
   save_raw_enabled: true
   save_raw_interval_s: 0.7
   save_raw_max: 400
+  expected_map: "de_dust2"
   patrol:
     yaw_sweep_counts: 300
     turn_interval_s: [3.0, 6.0]

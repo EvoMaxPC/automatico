@@ -405,3 +405,69 @@ def test_diagnostico_ok_log_sano(tmp_path):
     assert "VEREDICTO FINAL: OK" in txt
 
 def entries_prev_has_move(i): return False
+
+def test_preflight_8_chequeos(tmp_path):
+    from cs2bot.preflight import run_preflight
+    cfg=load_config()
+    # fakes: all OK
+    frame=np.zeros((720,1280,3), dtype=np.uint8); frame[100:200,100:200]=255
+    out_pre=tmp_path/"pre"
+    # mock disk free 10GB
+    results=run_preflight(cfg,
+        capture=None, gsi_server=None,
+        focus_check=lambda: True,
+        is_cs2_running_fn=lambda: True,
+        cs2_has_insecure_fn=lambda: True,
+        is_admin_fn=lambda: False,
+        is_cs2_elevated_fn=lambda: False,
+        capture_grab_fn=lambda: frame,
+        gsi_latest_fn=lambda: None, # will be FALTA
+        disk_usage_fn=lambda p: 10*1024**3,
+        version_fn=lambda: {"python":"3.11","torch":"2.0","ultralytics":"8.3","openvino":"2024"},
+        no_gsi=True # skip GSI to have OK
+    )
+    assert len(results)==8
+    names=[r["name"] for r in results]
+    assert "CS2 -insecure" in names
+    assert "Permisos Admin" in names
+    assert "Ventana CS2 al frente" in names
+    assert "GSI" in names
+    assert "Config" in names
+    assert "Captura" in names
+    assert "Espacio en disco" in names
+    assert "Versiones" in names
+    # with no_gsi=True GSI should be OK
+    gsi_r=[r for r in results if r["name"]=="GSI"][0]
+    assert gsi_r["status"]=="OK"
+    # captura OK
+    cap_r=[r for r in results if r["name"]=="Captura"][0]
+    assert cap_r["status"]=="OK"
+
+def test_preflight_falta_captura_y_admin(tmp_path):
+    from cs2bot.preflight import run_preflight
+    cfg=load_config()
+    frame=np.zeros((720,1280,3), dtype=np.uint8) # black
+    results=run_preflight(cfg,
+        capture=None, gsi_server=None,
+        is_cs2_running_fn=lambda: False,
+        cs2_has_insecure_fn=lambda: False,
+        is_admin_fn=lambda: True,
+        is_cs2_elevated_fn=lambda: False,
+        capture_grab_fn=lambda: frame,
+        gsi_latest_fn=lambda: None,
+        disk_usage_fn=lambda p: int(0.5*1024**3),
+        version_fn=lambda: {"python":"3.11","torch":None,"ultralytics":None,"openvino":None},
+        no_gsi=False, no_capture=False
+    )
+    # CS2 no running -> FALTA
+    r0=[r for r in results if r["name"]=="CS2 -insecure"][0]
+    assert r0["status"]=="FALTA"
+    # Admin elevated -> ALERTA
+    r1=[r for r in results if r["name"]=="Permisos Admin"][0]
+    assert r1["status"]=="ALERTA"
+    # Captura black -> FALTA
+    rcap=[r for r in results if r["name"]=="Captura"][0]
+    assert rcap["status"]=="FALTA"
+    # disk <2GB ALERTA
+    rdisk=[r for r in results if r["name"]=="Espacio en disco"][0]
+    assert rdisk["status"]=="ALERTA"
