@@ -166,6 +166,39 @@ def generate_diagnostics(output_dir: Path, cfg, summary: Dict[str, Any] | None =
     except Exception:
         lines.append("fire_reason: error")
 
+    # F: ALERTA giro medido <60° y tiempo trabado >5s (punto F)
+    try:
+        cmds=[]; meass=[]
+        for e in entries:
+            if e.get("turn_deg_commanded") is not None:
+                try: cmds.append(float(e.get("turn_deg_commanded")))
+                except: pass
+            if e.get("turn_deg_measured") is not None:
+                try: meass.append(float(e.get("turn_deg_measured")))
+                except: pass
+        if meass:
+            # si alguno <60
+            small = [m for m in meass if abs(m) < 60]
+            if small:
+                lines.append(f"giro medido <60° en destrabe: {len(small)}/{len(meass)} => ALERTA")
+            else:
+                lines.append(f"giro medido <60° en destrabe: 0/{len(meass)} => OK")
+        # tiempo máximo trabado
+        try:
+            max_trab = 0.0
+            if summary and summary.get("state_durations"):
+                durs = summary.get("state_durations", {}).get("STUCK_MANEUVER", [])
+                if durs: max_trab = max(durs)
+            elif summary and "max_patrol_stuck_racha" in summary:
+                max_trab = float(summary.get("max_patrol_stuck_racha",0))
+            if max_trab > 5.0:
+                lines.append(f"tiempo trabado >5s: {max_trab:.2f}s => ALERTA")
+            else:
+                lines.append(f"tiempo trabado >5s: {max_trab:.2f}s => OK")
+        except Exception:
+            pass
+    except Exception:
+        pass
     # atascos
     try:
         stuck_total = int(summary.get("stuck_total", 0)) if summary else 0
