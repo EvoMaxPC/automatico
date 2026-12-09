@@ -125,6 +125,13 @@ class Policy:
         self._pre_stuck_frame_hash: str | None = None
         self._pre_stuck_motion: float | None = None
         self._stuck_retry_count: int = 0
+        # PUNTO 4-5: posición GSI y exploración
+        self._pos_history: list[tuple[float, list[float]]] = []
+        self._explore_visits: dict[tuple[int,int], int] = {}
+        self._blocked_cells: set[tuple[int,int,int]] = set()  # (cell_x, cell_y, deg_bucket)
+        self._stuck_pos_low_since: float | None = None
+        self._escalation_count: int = 0
+        self._last_gsi_yaw: float | None = None
         # BLOQUE2 combate: ammo max por arma, crouch, lead
         self._ammo_max_by_weapon: dict[str,int] = {}
         self._crouching: bool = False
@@ -284,6 +291,8 @@ class Policy:
         det_age_frames: int | None = None,
         coasting: bool | None = None,
         frame_hash: str | None = None,
+        gsi_pos: list[float] | None = None,
+        gsi_yaw: float | None = None,
     ) -> Action:
         now = self.clock()
         # resolver motion_score (prioridad: param explícito, luego último de diff_history, luego diff_metric)
@@ -311,6 +320,23 @@ class Policy:
         # determinar si hubo giro de cámara significativo en último paso
         # usamos _last_action_mouse_dx guardado del frame anterior
         had_recent_turn = abs(getattr(self, "_last_action_mouse_dx", 0)) > 5
+
+        # PUNTO 4: historial posición GSI
+        if gsi_pos is not None and len(gsi_pos) >= 2:
+            try:
+                self._pos_history.append((now, list(gsi_pos[:3])))
+                win = float(getattr(self.cfg, "stuck_pos_window_s", 1.0))
+                cutoff = now - win
+                while self._pos_history and self._pos_history[0][0] < cutoff:
+                    self._pos_history.pop(0)
+                cell_units = int(getattr(self.cfg, "explore_cell_units", 128))
+                cx = int(gsi_pos[0] // cell_units)
+                cy = int(gsi_pos[1] // cell_units)
+                self._explore_visits[(cx, cy)] = self._explore_visits.get((cx, cy), 0) + 1
+            except Exception:
+                pass
+        if gsi_yaw is not None:
+            self._last_gsi_yaw = gsi_yaw
 
         # soltar crouch si ya no estamos en ENGAGE o no hay blanco (asegura siempre)
         try:
@@ -857,6 +883,19 @@ class Policy:
                     self._stuck_seq_active = False
                     self._transition(StateName.PATROL)
 
+        # PUNTO 4: atasco por posición GSI (prioridad sobre motion_score)
+        try:
+            gsi_pos = kwargs.get('gsi_pos') if 'kwargs' in locals() or 'kwargs' in t else None
+        except Exception:
+            gsi_pos = None
+        # Intentar obtener de argumentos explícitos si existen
+        try:
+            # si el caller pasó gsi_pos como kwarg, estará en locals
+            if 'gsi_pos' not in locals():
+                gsi_pos = None
+        except Exception:
+            pass
+        # Detección por posición
         # Detección de atasco (corregida): motion 160x90 con ignore_zones, diff 0.3s
         # + fallback por tiempo recto con ángulo acumulado
         try:
@@ -913,8 +952,37 @@ class Policy:
         except Exception:
             stuck_window_frac = 0.8
 
+        # PUNTO 4: chequeo por posición GSI primero
+        pos_stuck = False
+        try:
+            if self.state == StateName.PATROL and getattr(self, "_last_action_forward", True) and len(self._pos_history) >= 2:
+                xs = [pos[0] for _, pos in self._pos_history]
+                ys = [pos[1] for _, pos in self._pos_history]
+                # desplazamiento horizontal
+                dx = max(xs) - min(xs) if xs else 0
+                dy = max(ys) - min(ys) if ys else 0
+                disp = (dx*dx + dy*dy) ** 0.5
+                min_units = float(getattr(self.cfg, "stuck_pos_min_units", 20.0))
+                if disp < min_units:
+                    pos_stuck = True
+        except Exception:
+            pos_stuck = False
+
         # Criterio principal: PATROL forward + sin giro grande + fracción ventana >= thresh
         if self.state == StateName.PATROL:
+            # si hay atasco por posición, priorizar
+            if pos_stuck:
+                self._stuck_low_since = None
+                self._patrol_straight_start = None
+                if frame_hash is not None:
+                    self._pre_stuck_frame_hash = frame_hash
+                    self._pre_stuck_motion = cur_motion
+                    self._stuck_retry_count = 0
+                self._start_stuck_maneuver("pos")
+                act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="pos", fire_reason="no_target", aim_reason=None)
+                self._last_action_forward = act_init.forward
+                self._last_action_mouse_dx = act_init.mouse_dx
+                return act_init
             last_forward = getattr(self, "_last_action_forward", True)
             if last_forward is None:
                 last_forward = True

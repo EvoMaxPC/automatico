@@ -595,11 +595,28 @@ def run_agent_loop(
             except Exception:
                 metrics_state["stuck_window_frac_actual"] = 0.0
             # policy con motion_score + diagnósticos
+            # extraer posición GSI si existe
+            gsi_pos = None
+            gsi_yaw = None
+            try:
+                gs_tmp = gsi_server.latest() if gsi_server else None
+                if gs_tmp and gs_tmp.player and gs_tmp.player.position:
+                    gsi_pos = list(gs_tmp.player.position)
+                if gs_tmp and gs_tmp.player and gs_tmp.player.forward:
+                    import math as _m
+                    try:
+                        fx = float(gs_tmp.player.forward[0]); fy = float(gs_tmp.player.forward[1])
+                        gsi_yaw = _m.degrees(_m.atan2(fy, fx))
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             try:
                 action = policy.update(
                     agent_state, confirmed, unconfirmed, target, frame_t,
                     diff_history=diff_history, motion_score=motion_score, motion_time_s=metrics_state.get("stuck_accum_s"),
                     frame_seq=frame_seq, frame_repeated=frame_repeated, det_age_frames=det_age_frames, coasting=coasting, frame_hash=frame_hash,
+                    gsi_pos=gsi_pos, gsi_yaw=gsi_yaw,
                 )
             except Exception as e:
                 logger.error(f"Policy error: {e}")
