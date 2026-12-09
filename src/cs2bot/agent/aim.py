@@ -53,6 +53,34 @@ def to_counts(
     return dx, dy
 
 
+def deg_to_counts(deg: float, fov_h_deg: float, capture_width: int, counts_per_px: float | None) -> int:
+    """Convierte grados horizontales a counts de mouse.
+
+    Fórmula:
+        px_por_grado = capture_width / fov_h_deg
+        counts_por_grado = counts_per_px * px_por_grado
+        counts = grados * counts_por_grado
+
+    Ej: width 1280, fov 106° => px/deg ≈12.07, con counts_per_px 4.0 => ~48.3 counts/deg,
+    135° => ~6520 counts. Documentado en config.yaml field fov_h_deg.
+    Si counts_per_px es None, retorna 0.
+    """
+    if counts_per_px is None or fov_h_deg <= 0 or capture_width <= 0:
+        return 0
+    px_per_deg = capture_width / fov_h_deg
+    counts_per_deg = counts_per_px * px_per_deg
+    return int(round(deg * counts_per_deg))
+
+
+def counts_to_deg(counts: int, fov_h_deg: float, capture_width: int, counts_per_px: float | None) -> float:
+    """Inversa de deg_to_counts: convierte counts a grados."""
+    if counts_per_px is None or counts_per_px == 0 or fov_h_deg <= 0 or capture_width <= 0:
+        return 0.0
+    px_per_deg = capture_width / fov_h_deg
+    counts_per_deg = counts_per_px * px_per_deg
+    return float(counts) / counts_per_deg
+
+
 def should_fire(
     det: Detection,
     crosshair_xy: list[int],

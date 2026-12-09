@@ -70,6 +70,22 @@ agent:
   stuck_time_s: 1.5
   patrol_max_straight_s: 8.0
   strafe_while_firing: false
+  # Maniobra de destrabe basada en tiempo, independiente de FPS:
+  # secuencia (a) retroceder stuck_retreat_s, (b) girar 90-180° aleatorio, (c) avanzar stuck_advance_s
+  # No termina hasta completar secuencia o timeout stuck_maneuver_max_s
+  stuck_retreat_s: 0.4
+  stuck_advance_s: 0.4
+  stuck_turn_deg_min: 90
+  stuck_turn_deg_max: 180
+  stuck_maneuver_max_s: 2.5
+  stuck_turn_step_counts: 60
+  stuck_turn_step_delay_ms: 10
+  # FOV horizontal para conversión grados->counts:
+  # px_por_grado = capture.width / fov_h_deg
+  # counts_por_grado = counts_per_px * px_por_grado
+  # counts = grados * counts_por_grado
+  fov_h_deg: 106.0
+  straight_max_turn_deg: 30.0
   patrol:
     yaw_sweep_counts: 300
     turn_interval_s: [3.0, 6.0]

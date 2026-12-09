@@ -161,6 +161,16 @@ class AgentConfig(BaseModel):
     stuck_time_s: float = Field(default=1.5, ge=0.1, le=10.0, description="Tiempo continuo bajo umbral para declarar atasco (con forward y sin giro)")
     patrol_max_straight_s: float = Field(default=8.0, ge=1.0, le=30.0, description="Máximo en PATROL forward sin giro antes de forzar giro")
     strafe_while_firing: bool = Field(default=False, description="Si false, no hace strafe cuando fire=true (parada counter-strafe para precisión)")
+    # Maniobra de destrabe independiente de FPS
+    stuck_retreat_s: float = Field(default=0.4, ge=0.1, le=2.0, description="Duración de retroceso en maniobra de destrabe")
+    stuck_advance_s: float = Field(default=0.4, ge=0.1, le=2.0, description="Duración de avance tras giro en maniobra de destrabe")
+    stuck_turn_deg_min: int = Field(default=90, ge=30, le=180, description="Ángulo mínimo de giro en maniobra de destrabe (grados)")
+    stuck_turn_deg_max: int = Field(default=180, ge=30, le=360, description="Ángulo máximo de giro en maniobra de destrabe (grados)")
+    stuck_maneuver_max_s: float = Field(default=2.5, ge=0.5, le=10.0, description="Timeout máximo total de maniobra de destrabe")
+    stuck_turn_step_counts: int = Field(default=60, ge=10, le=200, description="Máximo counts por sub-paso en giro grande")
+    stuck_turn_step_delay_ms: int = Field(default=10, ge=1, le=100, description="Delay entre sub-pasos de giro grande (ms)")
+    fov_h_deg: float = Field(default=106.0, ge=60.0, le=150.0, description="FOV horizontal en grados para conversión deg->counts (px/deg = width/fov)")
+    straight_max_turn_deg: float = Field(default=30.0, ge=5.0, le=90.0, description="Desplazamiento angular acumulado máximo para considerar trayecto recto en ventana patrol_max_straight_s")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(
@@ -179,6 +189,15 @@ class AgentConfig(BaseModel):
     calibration_max_shift_px: int = Field(default=150, ge=1, description="Rango máximo de búsqueda de pico en px")
     calibration_psr_thresh: float = Field(default=8.0, ge=0.0, description="Umbral PSR para pico confiable")
     calibration_ratio_thresh: float = Field(default=1.2, ge=0.0, description="Umbral ratio pico/segundo pico")
+
+    @field_validator("stuck_turn_deg_max", mode="after")
+    @classmethod
+    def _check_turn_deg(cls, v: int, info) -> int:
+        # info.data contiene valores ya validados
+        min_v = info.data.get("stuck_turn_deg_min") if isinstance(info.data, dict) else None
+        if min_v is not None and v < min_v:
+            raise ValueError("stuck_turn_deg_max debe ser >= stuck_turn_deg_min")
+        return v
 
     @field_validator("crosshair_xy", mode="after")
     @classmethod
