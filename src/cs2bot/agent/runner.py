@@ -600,6 +600,23 @@ def run_agent_loop(
                 metrics_state["stuck_window_frac_actual"] = round(float(frac_w), 2)
             except Exception:
                 metrics_state["stuck_window_frac_actual"] = 0.0
+            # 2a: medir giro por visión (160x90 phaseCorrelate)
+            vision_yaw_deg = None
+            vision_conf = 0.0
+            try:
+                if prev_frame is not None:
+                    from cs2bot.agent.vision_yaw import estimate_yaw_deg
+                    # counts_per_px ya calibrado
+                    cpx = getattr(effective_cfg, 'counts_per_px_x', 4.0)
+                    fov = getattr(effective_cfg, 'fov_h_deg', 106.0)
+                    w = int(cfg.capture.width)
+                    iz = getattr(effective_cfg, 'ignore_zones', None)
+                    vy, vc = estimate_yaw_deg(prev_frame, frame, cpx, fov, w, iz)
+                    if vy is not None:
+                        vision_yaw_deg = vy
+                        vision_conf = vc
+            except Exception:
+                pass
             # policy con motion_score + diagnósticos
             # extraer posición GSI si existe
             gsi_pos = None
@@ -623,6 +640,7 @@ def run_agent_loop(
                     diff_history=diff_history, motion_score=motion_score, motion_time_s=metrics_state.get("stuck_accum_s"),
                     frame_seq=frame_seq, frame_repeated=frame_repeated, det_age_frames=det_age_frames, coasting=coasting, frame_hash=frame_hash,
                     gsi_pos=gsi_pos, gsi_yaw=gsi_yaw,
+                    vision_yaw_deg=vision_yaw_deg, vision_confidence=vision_conf,
                 )
             except Exception as e:
                 logger.error(f"Policy error: {e}")

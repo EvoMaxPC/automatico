@@ -40,8 +40,10 @@ class Action:
     # para log
     state: str = ""
     target_id: int | None = None
-    stuck_reason: str | None = None  # "motion" | "time" | None
-    is_large_turn: bool = False  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
+    stuck_reason: str | None = None  # "motion" | "time" | "pos" | None
+    is_large_turn: bool = False
+    turn_deg_commanded: float | None = None
+    turn_deg_measured: float | None = None  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
     fire_reason: str | None = None  # diagnóstico disparo
     aim_reason: str | None = None  # diagnóstico puntería
     det_age_frames: int | None = None
@@ -132,6 +134,11 @@ class Policy:
         self._stuck_pos_low_since: float | None = None
         self._escalation_count: int = 0
         self._last_gsi_yaw: float | None = None
+        self.yaw_est: float = 0.0
+        self._last_measured_yaw: float | None = None
+        self._failed_headings: list[tuple[float,float]] = []  # (yaw, time)
+        self._pending_yaw_target: float | None = None
+        self._pending_yaw_measured: float = 0.0
         # BLOQUE2 combate: ammo max por arma, crouch, lead
         self._ammo_max_by_weapon: dict[str,int] = {}
         self._crouching: bool = False
@@ -293,6 +300,8 @@ class Policy:
         frame_hash: str | None = None,
         gsi_pos: list[float] | None = None,
         gsi_yaw: float | None = None,
+        vision_yaw_deg: float | None = None,
+        vision_confidence: float | None = None,
     ) -> Action:
         now = self.clock()
         # resolver motion_score (prioridad: param explícito, luego último de diff_history, luego diff_metric)
@@ -337,6 +346,14 @@ class Policy:
                 pass
         if gsi_yaw is not None:
             self._last_gsi_yaw = gsi_yaw
+        # 2a: integrar giro medido por visión
+        if vision_yaw_deg is not None and vision_confidence is not None and vision_confidence >= 0.3:
+            self.yaw_est += vision_yaw_deg
+            self._last_measured_yaw = vision_yaw_deg
+            if self._pending_yaw_target is not None:
+                self._pending_yaw_measured += vision_yaw_deg
+        else:
+            self._last_measured_yaw = None
 
         # soltar crouch si ya no estamos en ENGAGE o no hay blanco (asegura siempre)
         try:
@@ -952,10 +969,10 @@ class Policy:
         except Exception:
             stuck_window_frac = 0.8
 
-        # PUNTO 4: chequeo por posición GSI primero
+        # PUNTO 4: chequeo por posición GSI primero (opcional, desactivado por defecto)
         pos_stuck = False
         try:
-            if self.state == StateName.PATROL and getattr(self, "_last_action_forward", True) and len(self._pos_history) >= 2:
+            if getattr(self.cfg, "gsi_position_enabled", False) and self.state == StateName.PATROL and getattr(self, "_last_action_forward", True) and len(self._pos_history) >= 2:
                 xs = [pos[0] for _, pos in self._pos_history]
                 ys = [pos[1] for _, pos in self._pos_history]
                 # desplazamiento horizontal

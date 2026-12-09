@@ -169,10 +169,13 @@ class AgentConfig(BaseModel):
     stuck_maneuver_max_s: float = Field(default=2.5, ge=0.5, le=10.0, description="Timeout máximo total de maniobra de destrabe")
     stuck_turn_step_counts: int = Field(default=300, ge=10, le=500, description="Máximo counts por sub-paso en giro grande")
     stuck_turn_step_delay_ms: int = Field(default=30, ge=1, le=100, description="Delay entre sub-pasos de giro grande (ms)")
+    gsi_position_enabled: bool = Field(default=False, description="Usar posición GSI si existe (opcional, desactivado por defecto)")
     stuck_min_progress_units: float = Field(default=60.0, ge=0.0, description="Progreso mínimo GSI tras destrabe")
     stuck_pos_window_s: float = Field(default=1.0, ge=0.1, le=5.0)
     stuck_pos_min_units: float = Field(default=20.0, ge=0.0)
     explore_cell_units: int = Field(default=128, ge=32, le=512)
+    explore_memory_s: float = Field(default=30.0, ge=5.0, le=300.0, description="Memoria de rumbos fallidos")
+    yaw_est_enabled: bool = Field(default=True, description="Usar yaw estimado por visión")
     fov_h_deg: float = Field(default=106.0, ge=60.0, le=150.0, description="FOV horizontal en grados para conversión deg->counts con px_por_grado_centro=(ancho/2)/tan(radianes(fov/2))")
     straight_max_turn_deg: float = Field(default=30.0, ge=5.0, le=90.0, description="Desplazamiento angular acumulado máximo para considerar trayecto recto en ventana patrol_max_straight_s")
     # Diagnóstico y lazo cerrado
