@@ -139,12 +139,11 @@ def test_a_pared_estatica_detecta_atasco_y_cuenta(tmp_path):
     out_dir = tmp_path / "atasco_static"
     fake_t2 = [0.0]
     def clock2():
-        # avanzar 0.05 por frame, total 3.0s => 60 frames
         v = fake_t2[0]
-        fake_t2[0] += 0.05
+        fake_t2[0] += 0.01
         return v
     cfg_full = load_config()
-    cfg_full = cfg_full.model_copy(update={"agent": cfg_full.agent.model_copy(update={"stuck_time_s": 1.0, "patrol_max_straight_s": 30})})
+    cfg_full = cfg_full.model_copy(update={"agent": cfg_full.agent.model_copy(update={"stuck_time_s": 1.0, "patrol_max_straight_s": 30, "stuck_window_frac": 0.6})})
     import cs2bot.agent.runner as runner_mod
     orig_ct = runner_mod.CaptureThread
     runner_mod.CaptureThread = _FakeCaptureThread

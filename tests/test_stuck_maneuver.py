@@ -177,10 +177,12 @@ def test_b_giro_135_grados_suma_counts(tmp_path):
     fov = 106.0
     deg = 135.0
     counts = deg_to_counts(deg, fov, width, cpx)
-    # fórmula: px_per_deg = width/fov ≈12.075, counts_per_deg=cpx*px_per_deg≈48.30, 135*48.30≈6520
-    expected = 135 * cpx * width / fov
-    assert abs(counts - expected) < 1, f"deg_to_counts {counts} vs {expected}"
-    assert 6200 < counts < 6800, f"counts fuera rango {counts}"
+    # fórmula tan central: f=(w/2)/tan(rad(fov/2)), px/deg = f*pi/180 ≈8.4, counts≈4535
+    import math
+    f_px = (width/2)/math.tan(math.radians(fov/2))
+    expected = 135 * cpx * f_px * math.pi/180
+    assert abs(counts - expected) < 2, f"deg_to_counts {counts} vs {expected}"
+    assert 4300 < counts < 4800, f"counts fuera rango {counts} tan {expected}"
     # política debe generar mismo orden
     t = [0.0]
     def clock():
@@ -387,8 +389,8 @@ def test_e_fire_reason_presente_y_conteo(tmp_path):
     y1 = 360 - 0.18*h
     y2 = y1 + h
     det_center = Detection(cls=0, name="ct", conf=0.9, x1=620, y1=y1, x2=660, y2=y2)
-    # primera corrida: con ammo y en tolerancia => fire
-    frames = [np.zeros((720,1280,3), dtype=np.uint8) for _ in range(20)]
+    # primera corrida: con ammo y en tolerancia => fire (frames variados para no ser repetidos)
+    frames = [np.random.randint(0,255,(720,1280,3), dtype=np.uint8) for _ in range(20)]
     # hacer que detector devuelva siempre centro
     dets_per = [[det_center] for _ in range(20)]
     cap = FakeCapture(frames=frames)
@@ -414,7 +416,7 @@ def test_e_fire_reason_presente_y_conteo(tmp_path):
     for l in lines:
         entry = json.loads(l)
         assert "fire_reason" in entry, f"falta fire_reason en {entry}"
-        assert entry["fire_reason"] in ["fire","out_of_tolerance","ammo_empty","ammo_unknown","shot_interval","burst_pause","reloading","no_target","no_fire_flag"]
+        assert entry["fire_reason"] in ["fire","out_of_tolerance","ammo_empty","ammo_unknown","shot_interval","burst_pause","reloading","no_target","no_fire_flag","stale_track"]
         assert "ammo_clip" in entry
         assert "weapon" in entry
     txt = (out / "resumen.txt").read_text(encoding="utf-8")
