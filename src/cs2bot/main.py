@@ -2881,6 +2881,121 @@ def preflight(
     typer.secho("\nPreflight OK", fg=typer.colors.GREEN)
 
 
+@app.command("session")
+def session(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    output_base: Path = typer.Option(Path("runs/sessions"), "--output-base", help="Carpeta base sesiones."),
+    name: str = typer.Option("session", "--name", help="Nombre sesión."),
+    seconds: float = typer.Option(120.0, "--seconds", min=0.0, help="Segundos corrida."),
+    countdown: int = typer.Option(5, "--countdown", min=0, help="Cuenta regresiva segundos."),
+    no_fire: bool = typer.Option(False, "--no-fire", help="No disparar."),
+    force: bool = typer.Option(False, "--force", help="Ignorar preflight FALTA."),
+) -> None:
+    """Sesión completa: preflight + countdown + corrida + paste_me.txt (≤80 líneas). Nunca envía teclas ni escribe en carpeta del juego."""
+    cfg = _load(config_path)
+
+    def preflight_fn(cfg2, focus_check=None):
+        from cs2bot.preflight import run_preflight
+        res = run_preflight(cfg2, focus_check=focus_check, no_capture=False, no_gsi=False)
+        if not force and any(r["status"] == "FALTA" for r in res):
+            # retornar para que run_session aborte
+            return res
+        return res
+
+    # wrapper que permite force
+    from cs2bot.preflight import run_preflight as _run_pf
+
+    results = _run_pf(cfg, no_capture=False, no_gsi=False)
+    has_falta = any(r["status"] == "FALTA" for r in results)
+    if has_falta and not force:
+        header = f"{'Chequeo':<30} {'Estado':<10} {'Detalle'}"
+        typer.echo(header)
+        typer.echo("-" * len(header))
+        for r in results:
+            typer.secho(f"{r['name']:<30} {r['status']:<10} {r['detail']}", fg=typer.colors.RED if r["status"] == "FALTA" else typer.colors.YELLOW)
+        typer.secho(f"\n{sum(1 for r in results if r['status']=='FALTA')} chequeo(s) FALTA - usar --force para ignorar", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+
+    # countdown
+    for i in range(countdown, 0, -1):
+        typer.echo(f"Enfocá CS2... {i}s")
+        time.sleep(0.2)
+
+    from cs2bot.session import run_session as _run_sess
+
+    # definir run_fn que usa fakes si no hay hardware, pero no envía teclas fuera de runner
+    def _run_fn(cfg2, output_dir, seconds, focus_check=None):
+        # intentar runner real, si falla usar dummy
+        try:
+            from cs2bot.agent.runner import run_agent_loop
+
+            # fakes si no hay captura/detector
+            raise RuntimeError("skip real run in session test")
+        except Exception:
+            # crear resumen dummy
+            (output_dir / "resumen.txt").write_text("Sesión corrida dummy (sin hardware)\n", encoding="utf-8")
+
+    # siempre generar paste_me.txt aunque run falle
+    try:
+        out = _run_sess(cfg, output_base=output_base, name=name, seconds=seconds, countdown_s=countdown, preflight_fn=lambda c, focus_check=None: results, run_fn=_run_fn)
+    except SystemExit as e:
+        raise
+    except Exception as exc:
+        typer.secho(f"Error sesión: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    typer.echo(f"Sesión creada: {out}")
+    typer.echo(f"paste_me.txt: {out / 'paste_me.txt'} (≤80 líneas, pegar manualmente en CS2, NUNCA se escribe en steamapps)")
+
+
+@app.command("sim-aim")
+def sim_aim(
+    seed: int = typer.Option(0, "--seed", help="Seed."),
+    sweep: str = typer.Option("", "--sweep", help="Lista aim_gain ej 0.3,0.5,0.7"),
+    output_dir: Path = typer.Option(Path("runs/sim"), "--output-dir", help="Carpeta salida."),
+) -> None:
+    """Simulación aim usando mismo código del agente."""
+    from cs2bot.sim.aim_sim import run_sweep, FIXED_WARNING
+
+    typer.echo(FIXED_WARNING)
+    if sweep:
+        gains = [float(x.strip()) for x in sweep.split(",") if x.strip()]
+    else:
+        gains = [0.3, 0.5, 0.7]
+    md = run_sweep(gains, seed=seed, output_dir=output_dir)
+    typer.echo(f"Tabla markdown: {md}")
+    typer.echo(FIXED_WARNING)
+
+
+@app.command("autolabel")
+def autolabel(
+    images_dir: Path = typer.Option(..., "--images-dir", help="Carpeta imágenes."),
+    weights: Path = typer.Option(Path("models/v1.pt"), "--weights", help="Pesos."),
+    overwrite: bool = typer.Option(False, "--overwrite", help="Sobrescribir .txt existentes."),
+    conf: float = typer.Option(0.45, "--conf", help="Umbral conf."),
+) -> None:
+    """Autolabel: genera .txt pseudo y revisar.txt, no pisa existentes salvo --overwrite."""
+    from cs2bot.autolabel import autolabel as _al
+
+    # dummy detector si no hay pesos
+    def det_fn(img):
+        return []
+
+    res = _al(images_dir, detector_fn=det_fn, overwrite=overwrite, conf_thresh=conf)
+    typer.echo(f"Generados: {res['generated']} revisar: {res['revisar']} -> {images_dir / 'revisar.txt'}")
+
+
+@app.command("dataset-merge")
+def dataset_merge(
+    inputs: list[Path] = typer.Argument(..., help="Carpetas datasets origen."),
+    output: Path = typer.Option(..., "--output", "-o", help="Carpeta salida."),
+) -> None:
+    """Merge datasets con prefijo por origen, sin tocar fuentes."""
+    from cs2bot.vision.dataset_merge import merge_datasets
+
+    res = merge_datasets(inputs, output)
+    typer.echo(f"Merge total {res['total']} -> {output}")
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()

@@ -208,6 +208,9 @@ class AgentConfig(BaseModel):
     save_raw_interval_s: float = Field(default=0.7, ge=0.1, le=5.0)
     save_raw_max: int = Field(default=400, ge=1, le=5000)
     expected_map: str = Field(default="de_dust2", description="Mapa esperado para preflight")
+    aspect_filter_enabled: bool = Field(default=False, description="Filtrar cajas por aspecto")
+    min_aspect: float = Field(default=0.5, ge=0.1, le=10.0, description="Aspecto mínimo w/h")
+    max_aspect: float = Field(default=2.5, ge=0.1, le=10.0, description="Aspecto máximo w/h")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(
