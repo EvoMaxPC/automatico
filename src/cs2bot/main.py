@@ -2894,15 +2894,6 @@ def session(
     """Sesión completa: preflight + countdown + corrida + paste_me.txt (≤80 líneas). Nunca envía teclas ni escribe en carpeta del juego."""
     cfg = _load(config_path)
 
-    def preflight_fn(cfg2, focus_check=None):
-        from cs2bot.preflight import run_preflight
-        res = run_preflight(cfg2, focus_check=focus_check, no_capture=False, no_gsi=False)
-        if not force and any(r["status"] == "FALTA" for r in res):
-            # retornar para que run_session aborte
-            return res
-        return res
-
-    # wrapper que permite force
     from cs2bot.preflight import run_preflight as _run_pf
 
     results = _run_pf(cfg, no_capture=False, no_gsi=False)
@@ -2916,35 +2907,31 @@ def session(
         typer.secho(f"\n{sum(1 for r in results if r['status']=='FALTA')} chequeo(s) FALTA - usar --force para ignorar", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
 
-    # countdown
+    # countdown real (1s por tick, session no envía teclas)
     for i in range(countdown, 0, -1):
-        typer.echo(f"Enfocá CS2... {i}s")
-        time.sleep(0.2)
+        typer.echo(f"Cuenta regresiva {i}s — enfocá CS2 (session no envía teclas)")
+        time.sleep(1)
 
     from cs2bot.session import run_session as _run_sess
 
-    # definir run_fn que usa fakes si no hay hardware, pero no envía teclas fuera de runner
-    def _run_fn(cfg2, output_dir, seconds, focus_check=None):
-        # intentar runner real, si falla usar dummy
-        try:
-            from cs2bot.agent.runner import run_agent_loop
-
-            # fakes si no hay captura/detector
-            raise RuntimeError("skip real run in session test")
-        except Exception:
-            # crear resumen dummy
-            (output_dir / "resumen.txt").write_text("Sesión corrida dummy (sin hardware)\n", encoding="utf-8")
-
-    # siempre generar paste_me.txt aunque run falle
     try:
-        out = _run_sess(cfg, output_base=output_base, name=name, seconds=seconds, countdown_s=countdown, preflight_fn=lambda c, focus_check=None: results, run_fn=_run_fn)
+        out = _run_sess(
+            cfg,
+            output_base=output_base,
+            name=name,
+            seconds=seconds,
+            countdown_s=0,
+            preflight_fn=lambda c, focus_check=None: results,
+            run_fn=None,
+        )
     except SystemExit as e:
         raise
     except Exception as exc:
         typer.secho(f"Error sesión: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     typer.echo(f"Sesión creada: {out}")
-    typer.echo(f"paste_me.txt: {out / 'paste_me.txt'} (≤80 líneas, pegar manualmente en CS2, NUNCA se escribe en steamapps)")
+    typer.echo(f"paste_me.txt: {out / 'paste_me.txt'} (≤80 líneas)")
+    typer.echo("Preparación manual de la partida: ver README")
 
 
 @app.command("sim-aim")
