@@ -53,8 +53,8 @@ class Player(GSIModel):
     state: PlayerState | None = None
     weapons: dict[str, Weapon] = Field(default_factory=dict)
     match_stats: dict[str, Any] = Field(default_factory=dict)
-    position: list[float] | None = None  # [x,y,z] tolerante
-    forward: list[float] | None = None   # [x,y,z] vector dirección
+    position: list[float] | None = Field(default=None)  # [x,y,z] tolerante (string or list)
+    forward: list[float] | None = Field(default=None)   # [x,y,z] vector dirección
 
     @property
     def yaw_deg(self) -> float | None:
@@ -68,6 +68,31 @@ class Player(GSIModel):
         except Exception:
             pass
         return None
+
+    @classmethod
+    def _parse_pos(cls, v):
+        if v is None:
+            return None
+        if isinstance(v, str):
+            try:
+                parts = [p.strip() for p in v.split(",")]
+                return [float(p) for p in parts if p]
+            except Exception:
+                return None
+        if isinstance(v, (list, tuple)):
+            try:
+                return [float(x) for x in v]
+            except Exception:
+                return None
+        return None
+
+    def __init__(self, **data):
+        # tolerante: convertir string position/forward a lista
+        if "position" in data:
+            data["position"] = self._parse_pos(data["position"])
+        if "forward" in data:
+            data["forward"] = self._parse_pos(data["forward"])
+        super().__init__(**data)
 
 
 class TeamInfo(GSIModel):

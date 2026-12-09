@@ -19,7 +19,9 @@ from cs2bot.safety import assert_safe_environment
 
 logger = logging.getLogger(__name__)
 
-MAX_MOUSE_STEP = 500
+MAX_MOUSE_STEP = 200
+# Para destrabe se permite hasta 300 (ver policy stuck_turn_step_counts), pero se parte en chunks de 200 por seguridad InputTest
+MAX_MOUSE_STEP_STUCK = 300
 
 
 def _get_user32_focus():
@@ -205,13 +207,14 @@ class Controller:
             if self._emergency.triggered:
                 raise EmergencyStopError(f"Emergencia activada ({self._emergency.key_name})")
 
-    def mouse_move(self, dx: float, dy: float) -> None:
+    def mouse_move(self, dx: float, dy: float, allow_large: bool = False) -> None:
         """Mueve el mouse relativo, con clamp y redondeo."""
         self._before_action()
         ix = int(round(dx))
         iy = int(round(dy))
-        ix = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, ix))
-        iy = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, iy))
+        lim = MAX_MOUSE_STEP_STUCK if allow_large else MAX_MOUSE_STEP
+        ix = max(-lim, min(lim, ix))
+        iy = max(-lim, min(lim, iy))
         if ix == 0 and iy == 0:
             return
         self._backend.mouse_move_rel(ix, iy)

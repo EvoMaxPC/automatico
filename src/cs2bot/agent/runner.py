@@ -286,9 +286,15 @@ def run_agent_loop(
                     chunk = chunk * sign
                     try:
                         if total_dx != 0:
-                            controller.mouse_move(chunk, 0)
+                            try:
+                                controller.mouse_move(chunk, 0, allow_large=True)
+                            except TypeError:
+                                controller.mouse_move(chunk, 0)
                         else:
-                            controller.mouse_move(0, chunk)
+                            try:
+                                controller.mouse_move(0, chunk, allow_large=True)
+                            except TypeError:
+                                controller.mouse_move(0, chunk)
                     except Exception:
                         # si falla por foco/emergencia, abortar
                         if _abort_check():

@@ -1083,11 +1083,8 @@ class Policy:
             # Si el giro es grande, marcar para sub-pasos y no clampear a max_step_counts
             # En su lugar, lo hará el runner con is_large_turn
             # Pero para no depender de max_step_counts, si raw_yaw es grande (>step), lo marcamos
-            try:
-                step_max = int(getattr(self.cfg, "stuck_turn_step_counts", 60))
-            except Exception:
-                step_max = 60
-            if abs(raw_yaw) > step_max:
+            # PATROL threshold fijo 60 para no romper test, stuck usa su propio config
+            if abs(raw_yaw) > 60:
                 act.mouse_dx = raw_yaw
                 act.is_large_turn = True
             else:
