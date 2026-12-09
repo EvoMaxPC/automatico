@@ -53,6 +53,21 @@ class Player(GSIModel):
     state: PlayerState | None = None
     weapons: dict[str, Weapon] = Field(default_factory=dict)
     match_stats: dict[str, Any] = Field(default_factory=dict)
+    position: list[float] | None = None  # [x,y,z] tolerante
+    forward: list[float] | None = None   # [x,y,z] vector dirección
+
+    @property
+    def yaw_deg(self) -> float | None:
+        """Yaw = atan2(forward.y, forward.x) en grados, None si falta."""
+        try:
+            if self.forward and len(self.forward) >= 2:
+                import math
+                x = float(self.forward[0])
+                y = float(self.forward[1])
+                return math.degrees(math.atan2(y, x))
+        except Exception:
+            pass
+        return None
 
 
 class TeamInfo(GSIModel):

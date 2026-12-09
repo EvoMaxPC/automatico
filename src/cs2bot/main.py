@@ -736,6 +736,48 @@ def gsi_cfg(
     )
 
 
+@app.command("gsi-probe")
+def gsi_probe(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    seconds: float = typer.Option(10.0, "--seconds", min=1.0, help="Duración."),
+) -> None:
+    """Durante 10s indica si llegan position y forward."""
+    cfg = _load(config_path)
+    from cs2bot.gsi.server import GSIServer
+
+    typer.echo(f"Probando GSI {seconds}s en http://{cfg.gsi.host}:{cfg.gsi.port} — verificá que el .cfg nuevo (con player_position/forward) esté copiado en game/csgo/cfg")
+    seen_pos = 0
+    seen_fwd = 0
+    total = 0
+
+    def _on_state(st: GameState):
+        nonlocal seen_pos, seen_fwd, total
+        total += 1
+        if st.player and st.player.position:
+            seen_pos += 1
+        if st.player and st.player.forward:
+            seen_fwd += 1
+        pos = st.player.position if st.player else None
+        fwd = st.player.forward if st.player else None
+        yaw = st.player.yaw_deg if st.player else None
+        typer.echo(f"#{total} pos={pos} fwd={fwd} yaw={yaw}")
+
+    try:
+        with GSIServer(cfg, on_state=_on_state) as srv:
+            typer.echo(f"Escuchando... (port {srv.port})")
+            import time as _t
+
+            _t.sleep(seconds)
+    except OSError as e:
+        typer.secho(f"Puerto en uso o error: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from e
+    typer.echo(f"Resultado: {total} mensajes, {seen_pos} con position, {seen_fwd} con forward")
+    if seen_pos == 0 or seen_fwd == 0:
+        typer.secho("No llegan position/forward → recopiá gamestate_integration_cs2bot.cfg al juego y reiniciá mapa. Degrada a modo sin posición.", fg=typer.colors.YELLOW)
+    else:
+        typer.secho("OK: llegan position y forward", fg=typer.colors.GREEN)
+
+
 def _format_state(state: GameState) -> str:
     """Resume un GameState en una sola línea legible."""
     map_name = state.map.name if state.map is not None else None
