@@ -763,12 +763,14 @@ python -m cs2bot.main experiment-compare runs/experiments/gain04_* runs/experime
 - `episodes.csv` (una fila por episodio), `summary.json`, `report.md`
 
 **Métricas por episodio** (`episodes.csv` columnas):
-`episode, kills, deaths, assists, damage, shots, bursts, shots_per_kill, time_PATROL, time_ACQUIRE, time_ENGAGE, time_SEARCH, time_RELOAD, time_DEAD, time_STUCK_MANEUVER, episodes_PATROL, episodes_ACQUIRE, episodes_ENGAGE, episodes_SEARCH, episodes_RELOAD, episodes_DEAD, episodes_STUCK_MANEUVER, stuck, stuck_time, acquire_timeouts, paused, paused_time, dead_time, fps, median_err_x_engage, pct_engage_under_15, median_latency_e2e_ms`
+`episode, kills, deaths, assists, damage, shots, bursts, shots_per_kill, time_PATROL, time_ACQUIRE, time_ENGAGE, time_SEARCH, time_RELOAD, time_DEAD, time_STUCK_MANEUVER, episodes_PATROL, episodes_ACQUIRE, episodes_ENGAGE, episodes_SEARCH, episodes_RELOAD, episodes_DEAD, episodes_STUCK_MANEUVER, stuck_total, stuck_by_time, stuck_by_motion, stuck_maneuver_s, acquire_timeouts, paused, paused_time, dead_time, fps, median_err_x_engage, pct_engage_under_15, median_latency_e2e_ms, stats_reset`
 
-`kills/deaths/assists/damage` son **delta GSI** entre inicio y fin del episodio: se leen de `player.match_stats` (`kills`, `deaths`, `assists`) y `player.state.round_totaldmg` para daño (si el GSI no trae el campo, queda `null` y se documenta, no se inventa). La mayoría de partidas casuales exponen `kills/deaths/assists` pero **no** daño total, por lo que `damage` suele ser `null`.
+`stuck_total` = maniobras de destrabe totales; `stuck_by_time` = forzadas por `patrol_max_straight_s`; `stuck_by_motion` = por `motion_score` (`stuck_total - stuck_by_time`); `stuck_maneuver_s` = segundos acumulados en `STUCK_MANEUVER`.
 
-`summary.json` agrega por métrica `mean, std, min, max` sobre los episodios + metadatos (`weights`, hash corto git si hay, config efectiva, fecha, `completed`).
+`kills/deaths/assists/damage` son **delta GSI robusto** entre inicio y fin: se toma snapshot solo si es reciente (<3 s, espera hasta 3 s si hace falta, si no queda `null`); si `final < inicial` (reinicio/cambio mapa) se pone `null` y `stats_reset=true` (nunca negativo); `damage` (`player.state.round_totaldmg`, **por ronda**) solo se calcula si `map.round` es el mismo al inicio y fin, si cambia o el modelo no tiene `map.round` queda `null`. La mayoría de partidas casuales exponen `kills/deaths/assists` pero **no** daño total, por lo que `damage` suele ser `null`.
 
-**Comparación** (`experiment-compare`) lee dos carpetas, imprime tabla markdown `A | B | diff | diff%` de las medias; avisa si hay `<3` episodios por lado.
+`summary.json` agrega por métrica `mean, std, min, max, n` ( `n`= episodios con valor no-null, cálculo solo sobre esos; si `n=0` todo `null`) + metadatos `episodes_completed, episodes_requested, completado, weights, commit, config, fecha`.
+
+**Comparación** (`experiment-compare`) lee dos carpetas, imprime tabla markdown `A | B | diff | diff%` de las medias; avisa si hay `<3` episodios por lado y también si alguna métrica tiene `n<3` en alguno de los lados.
 
 > **Nota:** comparar `aim_gain 0.4` vs `0.6` solo tiene sentido con `>=3` episodios por lado, la varianza con 1-2 es muy alta.

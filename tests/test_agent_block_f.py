@@ -148,16 +148,30 @@ def test_a_pared_estatica_detecta_atasco_y_cuenta(tmp_path):
         runner_mod.CaptureThread = orig_ct
     txt = (out_dir / "resumen.txt").read_text()
     assert "Atascos:" in txt
+    assert "stuck_total:" in txt
+    assert "stuck_by_time:" in txt
+    assert "stuck_by_motion:" in txt
+    assert "stuck_maneuver_s:" in txt
     # debe contar al menos 1
     # buscar línea
     for line in txt.splitlines():
         if line.startswith("Atascos:"):
             cnt = int(line.split(":")[1].strip())
             assert cnt >= 1, f"esperaba al menos 1 atasco, got {cnt}"
+        if line.startswith("stuck_total:"):
+            assert int(line.split(":")[1].strip()) >= 1
+        if line.startswith("stuck_by_motion:"):
+            assert int(line.split(":")[1].strip()) >= 1
         if "atascos_por_tiempo" in line:
-            cnt2 = int(line.split(":")[1].strip())
-            assert cnt2 >= 1
+            # alias para stuck_by_time, en este caso es por motion => 0
+            assert int(line.split(":")[1].strip()) >= 0
     assert result["stuck"] >= 1
+    assert result["stuck_total"] >= 1
+    assert result["stuck_by_motion"] >= 1
+    assert result["stuck_by_time"] >= 0
+    assert result["stuck_maneuver_s"] >= 0
+    # by_motion = total - by_time
+    assert result["stuck_by_motion"] == result["stuck_total"] - result["stuck_by_time"]
 
 def test_b_escena_con_movimiento_no_atasco():
     """b) con movimiento no se detecta atasco."""
@@ -244,7 +258,12 @@ def test_c_patrol_recto_forza_giro(tmp_path):
         runner_mod.CaptureThread = orig_ct
     txt=(out / "resumen.txt").read_text()
     assert "atascos_por_tiempo" in txt
+    assert "stuck_total:" in txt
+    assert "stuck_by_time:" in txt
+    assert "stuck_by_motion:" in txt
     assert result["stuck"] >= 1
+    assert result["stuck_total"] >= 1
+    assert result["stuck_by_time"] >= 1
 
 def test_d_strafe_while_firing(tmp_path):
     """d) strafe_while_firing false no mueve lateral mientras fire=true."""
@@ -321,6 +340,7 @@ def test_e_log_y_resumen_contienen_campos(tmp_path):
         assert "stuck_accum_s" in entry
     txt=(out / "resumen.txt").read_text()
     assert "atascos_por_tiempo" in txt
+    assert "stuck_total:" in txt
     assert "max_racha_PATROL_forward_motion_bajo_umbral_s" in txt
 
 def test_ammo_clip_cero_dispara_reload():
