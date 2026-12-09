@@ -2847,8 +2847,8 @@ def preflight(
             typer.secho(f"Aviso captura no disponible: {e}", fg=typer.colors.YELLOW)
     if not no_gsi:
         try:
-            from cs2bot.gsi import GSIServer
-            gsi_srv = GSIServer(port=int(cfg.game.gsi_port), token=cfg.game.gsi_token)
+            from cs2bot.gsi.server import GSIServer
+            gsi_srv = GSIServer(cfg)
             gsi_srv.start()
         except Exception as e:
             gsi_srv = None

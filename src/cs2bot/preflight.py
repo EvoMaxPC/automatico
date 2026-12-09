@@ -147,52 +147,90 @@ def run_preflight(
     except Exception as e:
         results.append({"name": "Ventana CS2 al frente", "status": "ALERTA", "detail": f"Error: {e}", "action": ""})
 
-    # 4) GSI
+    # 4) GSI — usa exactamente cs2bot.gsi.server.GSIServer
     if not no_gsi:
         try:
-            # levantar receptor ~5s si no está
-            gsi_data = None
-            if gsi_server is not None:
-                # try to get latest, if none wait
-                deadline = time.monotonic() + gsi_wait_s
-                while time.monotonic() < deadline:
+            # Verificar import real primero; si falla => ALERTA No verificable
+            try:
+                from cs2bot.gsi.server import GSIServer as _GSIServer  # noqa: F401
+            except Exception as e:
+                results.append({"name": "GSI", "status": "ALERTA", "detail": f"No verificable: {e}", "action": "Revisá instalación GSI"})
+                # seguir con el resto de checks pero ya pusimos resultado GSI
+                # saltar al siguiente check saltando el bloque (usamos flag)
+                _gsi_done = True
+            else:
+                _gsi_done = False
+
+            if not _gsi_done:
+                gsi_data = None
+                temp_server = None
+                # si no nos pasan server ni fn, intentamos probar puerto levantando temp server
+                if gsi_server is None and gsi_latest_fn is None:
                     try:
-                        cur = gsi_server.latest() if hasattr(gsi_server, "latest") else (gsi_latest_fn() if gsi_latest_fn else None)
-                    except Exception:
-                        cur=None
-                    if cur is not None:
-                        gsi_data = cur
-                        break
-                    time.sleep(0.2)
-                if gsi_data is None and gsi_latest_fn:
-                    gsi_data = gsi_latest_fn()
-            else:
-                # no server provided, try to start temporary? just skip
-                if gsi_latest_fn:
-                    gsi_data = gsi_latest_fn()
-            if gsi_data is not None:
-                # extract fields
-                try:
-                    map_name = gsi_data.map.name if gsi_data.map else None
-                    map_phase = gsi_data.map.phase if gsi_data.map and hasattr(gsi_data.map, "phase") else (gsi_data.round.phase if gsi_data.round else None)
-                    health = gsi_data.player.state.health if gsi_data.player and gsi_data.player.state else None
-                    weapon = gsi_data.active_weapon.name if gsi_data.active_weapon else None
-                    ammo = gsi_data.active_weapon.ammo_clip if gsi_data.active_weapon else None
-                    kills = gsi_data.player.match_stats.get("kills") if gsi_data.player and gsi_data.player.match_stats else None
-                    deaths = gsi_data.player.match_stats.get("deaths") if gsi_data.player and gsi_data.player.match_stats else None
-                    detail = f"map={map_name} phase={map_phase} health={health} arma={weapon} ammo={ammo} kills={kills} deaths={deaths}"
-                except Exception as e:
-                    detail=f"GSI datos recibidos (parse error {e})"
-                # check expected_map
-                expected = getattr(cfg.agent, "expected_map", "de_dust2")
-                if gsi_data.map and gsi_data.map.name and gsi_data.map.name != expected:
-                    results.append({"name": "GSI", "status": "ALERTA", "detail": detail + f" (mapa {gsi_data.map.name} != esperado {expected})", "action": f"Cambiá a {expected} o ajustá agent.expected_map"})
-                else:
-                    results.append({"name": "GSI", "status": "OK", "detail": detail, "action": ""})
-            else:
-                results.append({"name": "GSI", "status": "FALTA", "detail": "No llegaron datos GSI en 5s", "action": "Revisá gamestate_integration_cs2bot.cfg copiado en game/csgo/cfg y token"})
+                        from cs2bot.gsi.server import GSIServer as _ProbeServer
+                        temp_server = _ProbeServer(cfg)
+                        temp_server.start()
+                    except OSError as e:
+                        msg = str(e).lower()
+                        if "already in use" in msg or "address already in use" in msg or getattr(e, "errno", None) in (98, 48, 10048):
+                            results.append({"name": "GSI", "status": "ALERTA", "detail": f"No verificable: puerto en uso ({e})", "action": "Cerrá gsi-listen/run que ya usa el puerto o usa --no-gsi"})
+                            _gsi_done = True
+                        else:
+                            results.append({"name": "GSI", "status": "ALERTA", "detail": f"No verificable: {e}", "action": "Revisá GSI cfg"})
+                            _gsi_done = True
+                    except Exception as e:
+                        results.append({"name": "GSI", "status": "ALERTA", "detail": f"No verificable: {e}", "action": "Revisá GSI cfg"})
+                        _gsi_done = True
+                    else:
+                        gsi_server = temp_server
+
+                if not _gsi_done:
+                    try:
+                        if gsi_server is not None:
+                            deadline = time.monotonic() + gsi_wait_s
+                            while time.monotonic() < deadline:
+                                try:
+                                    cur = gsi_server.latest() if hasattr(gsi_server, "latest") else (gsi_latest_fn() if gsi_latest_fn else None)
+                                except Exception:
+                                    cur = None
+                                if cur is not None:
+                                    gsi_data = cur
+                                    break
+                                time.sleep(0.2)
+                            if gsi_data is None and gsi_latest_fn:
+                                gsi_data = gsi_latest_fn()
+                        else:
+                            if gsi_latest_fn:
+                                gsi_data = gsi_latest_fn()
+                    finally:
+                        if temp_server is not None:
+                            try:
+                                temp_server.stop()
+                            except Exception:
+                                pass
+
+                    if gsi_data is not None:
+                        try:
+                            map_name = gsi_data.map.name if gsi_data.map else None
+                            map_phase = gsi_data.map.phase if gsi_data.map and hasattr(gsi_data.map, "phase") else (gsi_data.round.phase if gsi_data.round else None)
+                            health = gsi_data.player.state.health if gsi_data.player and gsi_data.player.state else None
+                            weapon = gsi_data.active_weapon.name if gsi_data.active_weapon else None
+                            ammo = gsi_data.active_weapon.ammo_clip if gsi_data.active_weapon else None
+                            kills = gsi_data.player.match_stats.get("kills") if gsi_data.player and gsi_data.player.match_stats else None
+                            deaths = gsi_data.player.match_stats.get("deaths") if gsi_data.player and gsi_data.player.match_stats else None
+                            detail = f"map={map_name} phase={map_phase} health={health} arma={weapon} ammo={ammo} kills={kills} deaths={deaths}"
+                        except Exception as e:
+                            detail = f"GSI datos recibidos (parse error {e})"
+                        expected = getattr(cfg.agent, "expected_map", "de_dust2")
+                        if gsi_data.map and gsi_data.map.name and gsi_data.map.name != expected:
+                            results.append({"name": "GSI", "status": "ALERTA", "detail": detail + f" (mapa {gsi_data.map.name} != esperado {expected})", "action": f"Cambiá a {expected} o ajustá agent.expected_map"})
+                        else:
+                            results.append({"name": "GSI", "status": "OK", "detail": detail, "action": ""})
+                    else:
+                        results.append({"name": "GSI", "status": "FALTA", "detail": "No llegaron datos GSI en 5s", "action": "Revisá gamestate_integration_cs2bot.cfg copiado en game/csgo/cfg y token"})
         except Exception as e:
-            results.append({"name": "GSI", "status": "FALTA", "detail": f"Error GSI: {e}", "action": "Revisá GSI cfg"})
+            # cualquier error no previsto => ALERTA No verificable, nunca FALTA
+            results.append({"name": "GSI", "status": "ALERTA", "detail": f"No verificable: {e}", "action": "Revisá GSI cfg"})
     else:
         results.append({"name": "GSI", "status": "OK", "detail": "Omitido por --no-gsi", "action": ""})
 

@@ -1,10 +1,9 @@
 """BLOQUE E - filtro aspecto reexport."""
 from pathlib import Path
 
-from cs2bot.dataset.prepare import filter_by_aspect  # si existe, sino impl local
-
 try:
     from cs2bot.dataset.prepare import filter_by_aspect as _impl
+    filter_by_aspect = _impl
 except Exception:
     def _impl(dataset_dir: Path, min_ar: float = 0.5, max_ar: float = 2.5):
         dataset_dir = Path(dataset_dir)
