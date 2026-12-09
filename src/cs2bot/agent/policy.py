@@ -294,22 +294,7 @@ class Policy:
                 self.reload_until = now + 2.0
                 return Action(reload=True, state=self.state.value, fire_reason="reloading")
 
-        # SEARCH timeout
-        if self.state == StateName.SEARCH:
-            if self.search_until and now >= self.search_until:
-                self._transition(StateName.PATROL)
-            else:
-                # girar hacia lado donde se vio por última vez
-                # search_dir basado en último error
-                mouse_dx = self.search_dir * 100  # giro suave
-                # clamp
-                mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, mouse_dx))
-                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target")
-                self._last_action_forward = act_s.forward
-                self._last_action_mouse_dx = act_s.mouse_dx
-                return act_s
-
-        # ENGAGE — lazo cerrado
+        # ENGAGE — lazo cerrado (tiene prioridad sobre SEARCH para salir rápido si reaparece blanco)
         if target is not None:
             # resolver det_age_frames / coasting si no vienen del runner
             _det_age = det_age_frames
@@ -497,6 +482,18 @@ class Policy:
             self._last_action_forward = act_engage.forward
             self._last_action_mouse_dx = act_engage.mouse_dx
             return act_engage
+
+        # SEARCH timeout
+        if self.state == StateName.SEARCH:
+            if self.search_until and now >= self.search_until:
+                self._transition(StateName.PATROL)
+            else:
+                mouse_dx = self.search_dir * 100
+                mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, mouse_dx))
+                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target", aim_reason="aim")
+                self._last_action_forward = act_s.forward
+                self._last_action_mouse_dx = act_s.mouse_dx
+                return act_s
 
         # ACQUIRE con timeout y cooldown (evita quedarse 27s en pista fija)
         if filtered_unconfirmed:

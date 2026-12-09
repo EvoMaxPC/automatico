@@ -27,7 +27,7 @@ import math
 import statistics
 
 def _frame_hash_small(frame: np.ndarray) -> str:
-    \"\"\"Hash corto de imagen reducida 32x18 gris (para detectar frame repetido).\"\"\"
+    """Hash corto de imagen reducida 32x18 gris (para detectar frame repetido)."""
     try:
         small = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
         if len(small.shape) == 3:
