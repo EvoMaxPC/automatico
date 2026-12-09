@@ -53,6 +53,7 @@ class Action:
     lead_dy: float = 0.0
     is_far: bool = False
     crouch_far: bool = False
+    watchdog_reason: str | None = None
 
 
 class Policy:
@@ -154,6 +155,7 @@ class Policy:
         self._stuck_last_time: float | None = None
         self._stuck_last_side: int = 1
         self.react_count: int = 0
+        self._reload_watch_start: float | None = None
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -322,6 +324,7 @@ class Policy:
 
     def _transition(self, new_state: StateName):
         if new_state != self.state:
+            old_state = self.state
             # soltar crouch si cambiamos fuera de ENGAGE
             try:
                 if new_state != StateName.ENGAGE and self._crouching:
@@ -334,6 +337,17 @@ class Policy:
                 self.search_until = self.clock() + 1.5
             if new_state == StateName.RELOAD:
                 self.reload_until = self.clock() + 2.0
+                if self._reload_watch_start is None:
+                    self._reload_watch_start = self.clock()
+            elif old_state == StateName.RELOAD and new_state == StateName.PATROL:
+                # no reset inmediato: mantener ventana para watchdog continuo
+                pass
+            else:
+                try:
+                    if hasattr(self, "_reload_watch_start"):
+                        self._reload_watch_start = None
+                except Exception:
+                    pass
 
     def update(
         self,
@@ -430,6 +444,42 @@ class Policy:
         if self.state == StateName.DEAD and agent_state.alive:
             self._transition(StateName.PATROL)
 
+        # Watchdog general config state_max_no_target_s 3.0: ACQUIRE/SEARCH/REACT/RELOAD sin objetivo > tiempo => PATROL
+        try:
+            wmax = float(getattr(self.cfg, "state_max_no_target_s", 3.0))
+            rmax = float(getattr(self.cfg, "reload_max_s", 3.0))
+            watch_state = self.state.value if self.state else ""
+            if watch_state in ("ACQUIRE", "SEARCH", "REACT", "RELOAD"):
+                # para RELOAD usar watch_start continuo, para otros state_enter_t
+                if watch_state=="RELOAD":
+                    start_w = getattr(self, "_reload_watch_start", None)
+                    elapsed_w = (now - start_w) if start_w is not None else (now - self.state_enter_t)
+                else:
+                    elapsed_w = now - self.state_enter_t
+                has_target = (target is not None) or (len(confirmed_tracks)>0)
+                reload_valid = False
+                if watch_state=="RELOAD":
+                    try:
+                        start_w = getattr(self, "_reload_watch_start", None)
+                        if start_w is None:
+                            start_w = self.state_enter_t
+                        if agent_state.ammo_clip is not None and agent_state.ammo_clip==0:
+                            if (now - start_w) < rmax:
+                                reload_valid=True
+                    except Exception:
+                        pass
+                if not has_target and not reload_valid and elapsed_w > wmax:
+                    self.watchdog_count = getattr(self, "watchdog_count", {})
+                    if not isinstance(self.watchdog_count, dict):
+                        self.watchdog_count={}
+                    self.watchdog_count[watch_state] = self.watchdog_count.get(watch_state,0)+1
+                    self._transition(StateName.PATROL)
+                    act_wd = Action(forward=True, state=self.state.value, fire_reason="no_target", aim_reason="no_target", watchdog_reason=f"{watch_state}_timeout")
+                    self._last_action_forward = act_wd.forward
+                    self._last_action_mouse_dx = act_wd.mouse_dx
+                    return act_wd
+        except Exception:
+            pass
         # RELOAD handling
         if self.state == StateName.RELOAD:
             if self.reload_until and now < self.reload_until:
@@ -794,33 +844,45 @@ class Policy:
                 return act_s
 
         # ACQUIRE con timeout y cooldown (evita quedarse 27s en pista fija)
-        if filtered_unconfirmed:
-            if self.state == StateName.ACQUIRE:
-                elapsed = now - self.state_enter_t
-                if elapsed > self.cfg.acquire_timeout_s:
-                    # timeout: volver a PATROL e ignorar pista no confirmada
-                    self.acquire_timeouts += 1
-                    try:
-                        expire = now + self.cfg.acquire_cooldown_s
-                        for t in filtered_unconfirmed:
-                            self.ignored_unconfirmed[t.id] = expire
-                    except Exception:
-                        pass
-                    self._transition(StateName.PATROL)
-                    # caer a lógica PATROL, no retornar ACQUIRE
-                else:
+        # FIX ACQUIRE timeout: independiente de detecciones, reloj monotónico
+        if self.state == StateName.ACQUIRE:
+            elapsed = now - self.state_enter_t
+            if elapsed > float(getattr(self.cfg, "acquire_timeout_s", 1.0)):
+                self.acquire_timeouts += 1
+                try:
+                    expire = now + float(getattr(self.cfg, "acquire_cooldown_s", 3.0))
+                    # ignorar las pistas que nos llevaron a ACQUIRE (las que estén aún en filtered)
+                    for trk in filtered_unconfirmed:
+                        self.ignored_unconfirmed[trk.id] = expire
+                    # también si no hay filtered (caso 53s bug), ignorar last_target
+                    if not filtered_unconfirmed and self.last_target is not None:
+                        self.ignored_unconfirmed[self.last_target.id] = expire
+                except Exception:
+                    pass
+                self._transition(StateName.PATROL)
+                # restaurar W al salir: PATROL lo activará, aseguramos que no queden teclas colgadas
+                # no retornar, caer a watchdog/PATROL
+            else:
+                # aún dentro de timeout, si hay pistas mantener ACQUIRE, sino quedarse pero sin movimiento
+                if filtered_unconfirmed:
                     self.last_target = filtered_unconfirmed[0]
-                    act_a = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
+                    act_a = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target", aim_reason="no_target")
                     self._last_action_forward = act_a.forward
                     self._last_action_mouse_dx = act_a.mouse_dx
                     return act_a
-            else:
-                self._transition(StateName.ACQUIRE)
-                self.last_target = filtered_unconfirmed[0]
-                act_b = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
-                self._last_action_forward = act_b.forward
-                self._last_action_mouse_dx = act_b.mouse_dx
-                return act_b
+                else:
+                    # sin detecciones pero dentro de timeout: permanecer ACQUIRE sin mover mouse (no aim fantasma)
+                    act_hold = Action(state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target", aim_reason="no_target")
+                    self._last_action_forward = act_hold.forward
+                    self._last_action_mouse_dx = act_hold.mouse_dx
+                    return act_hold
+        elif filtered_unconfirmed:
+            self._transition(StateName.ACQUIRE)
+            self.last_target = filtered_unconfirmed[0]
+            act_b = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target", aim_reason="no_target")
+            self._last_action_forward = act_b.forward
+            self._last_action_mouse_dx = act_b.mouse_dx
+            return act_b
 
         # Si veníamos de ENGAGE y perdimos target -> SEARCH
         if self.state == StateName.ENGAGE and target is None and self.last_target is not None:

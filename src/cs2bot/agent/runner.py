@@ -85,10 +85,13 @@ def run_agent_loop(
     log_path = output_dir / "log.jsonl"
     log_file = open(log_path, "w", encoding="utf-8")
 
-    # resolver calibración
+    # resolver calibración - atrapar y soltar teclas antes de abortar
     cpx, cpy = resolve_counts_per_px(cfg.agent)
     if (cpx is None or cpy is None) and not dry_run:
-        # intentar de nuevo con calibración file
+        try:
+            controller.release_all()
+        except Exception:
+            pass
         raise RuntimeError(
             "Falta calibración: counts_per_px_x/y es null y no hay runs/calibration.json. "
             "Ejecutá: python -m cs2bot.main agent-calibrate"
@@ -751,9 +754,23 @@ def run_agent_loop(
                 _explore_yaw = getattr(action, "explore_target_yaw", None)
             except Exception:
                 _turn_cmd=None; _turn_meas=None; _yaw_est=None; _explore_yaw=None
+            # compute state timings
+            try:
+                state_elapsed_s = round(now - policy.state_enter_t, 3)
+            except Exception:
+                state_elapsed_s = 0.0
+            try:
+                acquire_elapsed_s = round(now - policy.state_enter_t, 3) if policy.state.value=="ACQUIRE" else None
+            except Exception:
+                acquire_elapsed_s=None
             log_entry = {
                 "t": round(now - start_t, 3),
                 "state": action.state,
+                "state_elapsed_s": state_elapsed_s,
+                "acquire_elapsed_s": acquire_elapsed_s,
+                "watchdog_reason": getattr(action, "watchdog_reason", None),
+                "mouse_dx": int(action.mouse_dx),
+                "mouse_dy": int(action.mouse_dy),
                 "stuck_reason": getattr(action, "stuck_reason", None),
                 "turn_deg_commanded": _turn_cmd,
                 "turn_deg_measured": _turn_meas,
@@ -941,6 +958,21 @@ def run_agent_loop(
             lines.append(f"  {st}: {tm:.1f}s (episodios: {ep}, media: {avg:.2f}s, max: {mx:.2f}s)")
         else:
             lines.append(f"  {st}: {tm:.1f}s (episodios: {ep})")
+    # watchdogs por estado
+    try:
+        wd = getattr(policy, "watchdog_count", {})
+        if wd:
+            for k,v in wd.items():
+                lines.append(f"watchdogs {k}: {v}")
+                # alias for resumen.txt contador
+                lines.append(f"watchdog_{k}: {v}")
+        else:
+            # asegurar claves existen para diagnóstico
+            for k in ["ACQUIRE","SEARCH","REACT","RELOAD"]:
+                if k not in wd:
+                    lines.append(f"watchdogs {k}: 0")
+    except Exception:
+        pass
     lines.append(f"Acquire timeouts: {acquire_timeouts}")
     lines.append(f"Disparos: {shots}")
     lines.append(f"Ráfagas: {bursts}")

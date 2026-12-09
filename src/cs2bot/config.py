@@ -156,6 +156,8 @@ class AgentConfig(BaseModel):
     latency_comp_ms: int = Field(default=150, ge=0)
     acquire_timeout_s: float = Field(default=1.0, ge=0.1, le=10.0, description="Tiempo máximo en ACQUIRE sin confirmar antes de volver a PATROL")
     acquire_cooldown_s: float = Field(default=3.0, ge=0.0, le=10.0, description="Tiempo que se ignora pista no confirmada tras timeout")
+    state_max_no_target_s: float = Field(default=3.0, ge=0.5, le=10.0, description="Watchdog general: máximo sin objetivo en ACQUIRE/SEARCH/REACT/RELOAD")
+    reload_max_s: float = Field(default=3.0, ge=0.5, le=10.0, description="Máximo tiempo en RELOAD antes de watchdog")
     # Atascos / movimiento
     stuck_motion_thresh: float = Field(default=2.5, ge=0.0, description="Umbral de motion_score para considerar sin movimiento")
     stuck_time_s: float = Field(default=1.5, ge=0.1, le=10.0, description="Tiempo continuo bajo umbral para declarar atasco (con forward y sin giro)")

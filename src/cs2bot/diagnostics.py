@@ -166,6 +166,39 @@ def generate_diagnostics(output_dir: Path, cfg, summary: Dict[str, Any] | None =
     except Exception:
         lines.append("fire_reason: error")
 
+    # Check watchdog estados sin objetivo > state_max_no_target_s => FALLA
+    try:
+        max_no_target = float(getattr(cfg.agent, "state_max_no_target_s", 3.0))
+        # compute max duration per estado from entries where state != PATROL/DEAD and no target
+        from collections import defaultdict
+        state_cur_start=None
+        state_cur=None
+        max_by_state=defaultdict(float)
+        cur_start=None
+        for e in entries:
+            st=e.get("state")
+            has_target = e.get("target_id") is not None or e.get("dets_raw",0)>0 # fallback
+            # use log fields: target_id or dets_raw
+            # For RELOAD check ammo, assume no target means no dets
+            elapsed=e.get("state_elapsed_s",0) or 0
+            if st not in ("PATROL","DEAD"):
+                # if state changed, record max
+                if state_cur != st:
+                    if cur_start is not None:
+                        dur = elapsed
+                        # approximate
+                        pass
+                    state_cur=st
+                # collect max elapsed where no target
+                if not e.get("target_id") and e.get("dets_raw",0)==0:
+                    max_by_state[st]=max(max_by_state[st], float(elapsed or 0))
+        for st, mx in max_by_state.items():
+            if mx > max_no_target:
+                lines.append(f"{st} sin objetivo {mx:.1f}s > {max_no_target:.0f}s => FALLA")
+            else:
+                lines.append(f"{st} sin objetivo max {mx:.1f}s => OK")
+    except Exception:
+        pass
     # F: ALERTA giro medido <60° y tiempo trabado >5s (punto F)
     try:
         cmds=[]; meass=[]

@@ -65,6 +65,8 @@ agent:
   latency_comp_ms: 150
   acquire_timeout_s: 1.0
   acquire_cooldown_s: 3.0
+  state_max_no_target_s: 3.0
+  reload_max_s: 3.0
   # Atascos / precisión (defaults verificados con sintéticos pared vs movimiento)
   stuck_motion_thresh: 2.5
   stuck_time_s: 1.5
