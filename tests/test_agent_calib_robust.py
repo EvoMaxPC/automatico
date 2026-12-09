@@ -367,6 +367,9 @@ def test_run_calibration_no_change_aborts_fast_and_returns_origin(monkeypatch, t
             settle_s=0.01,
             output_path=out,
             debug_dir=debug_dir,
+            focus_check=lambda: True,
+            get_foreground_title=lambda: "Counter-Strike 2",
+            window_title="Counter-Strike 2",
         )
     # aborto rápido: solo 1 movimiento intentado (counts 100) + retorno (-100)
     # no debe haber probado 200/400
@@ -413,6 +416,9 @@ def test_run_calibration_low_contrast_message(monkeypatch, tmp_path):
             settle_s=0.01,
             output_path=tmp_path / "c.json",
             debug_dir=tmp_path / "dbg",
+            focus_check=lambda: True,
+            get_foreground_title=lambda: "Counter-Strike 2",
+            window_title="Counter-Strike 2",
         )
     msg = str(ei.value).lower()
     # debe contener indicio de bajo contraste/textura, no el de no_change
@@ -459,6 +465,9 @@ def test_run_calibration_weak_peak_message(monkeypatch, tmp_path):
             settle_s=0.01,
             output_path=tmp_path / "c2.json",
             debug_dir=tmp_path / "dbg2",
+            focus_check=lambda: True,
+            get_foreground_title=lambda: "Counter-Strike 2",
+            window_title="Counter-Strike 2",
         )
     msg = str(ei.value).lower()
     assert "pico" in msg and ("débil" in msg or "correlaci" in msg)
@@ -517,6 +526,9 @@ def test_run_calibration_success_realistic_with_debug(monkeypatch, tmp_path):
         settle_s=0.01,
         output_path=out,
         debug_dir=dbg,
+        focus_check=lambda: True,
+        get_foreground_title=lambda: "Counter-Strike 2",
+        window_title="Counter-Strike 2",
     )
     assert out.exists()
     assert result.counts_per_px_x > 5 and result.counts_per_px_x < 15
@@ -572,6 +584,9 @@ def test_emergency_F10_aborts_and_returns(monkeypatch, tmp_path):
             settle_s=0.01,
             output_path=tmp_path / "o.json",
             debug_dir=tmp_path / "dbg3",
+            focus_check=lambda: True,
+            get_foreground_title=lambda: "Counter-Strike 2",
+            window_title="Counter-Strike 2",
         )
     # aunque abortó, debe haber retornado (offset 0) vía finally
     # puede que offset no sea 0 si abortó antes de retorno, pero nuestro _return_to_origin lo hace
@@ -590,4 +605,3 @@ def test_debug_dir_custom_via_cli(tmp_path):
     estimate_shift_robust(a, b, debug_prefix="test", debug_dir=p)
     assert p.exists()
     assert len(list(p.glob("*.jpg"))) >= 2
-

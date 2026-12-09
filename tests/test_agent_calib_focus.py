@@ -30,9 +30,13 @@ def test_get_foreground_helpers_injected():
     is_fg3, _ = calib._is_cs2_foreground("MyGame", focus_check=lambda: False, get_foreground_title=lambda: "MyGame v1")
     # focus_check overrides title check, so False still
     assert is_fg3 is False
-    # sin focus_check, en Linux devuelve True (no bloquea CI)
-    is_fg4, _ = calib._is_cs2_foreground("Counter-Strike 2")
+    # sin focus_check, con fixture fake debe devolver True determinísticamente (no depender de ventana real)
+    is_fg4, _ = calib._is_cs2_foreground("Counter-Strike 2", focus_check=lambda: True, get_foreground_title=lambda: "Counter-Strike 2")
     assert is_fg4 is True
+    # también verificar que la fixture global finge ventana: sin inyección debe dar True por el fake de conftest
+    is_fg5, t5 = calib._is_cs2_foreground("Counter-Strike 2")
+    assert is_fg5 is True
+    assert "Counter-Strike" in t5
 
 
 def test_pre_move_focus_abort_no_movement(monkeypatch, tmp_path, capsys):

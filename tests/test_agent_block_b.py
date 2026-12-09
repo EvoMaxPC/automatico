@@ -148,9 +148,12 @@ def test_calibration_with_fake_capture_controller(tmp_path, monkeypatch):
         countdown_s=0,
         settle_s=0.01,
         output_path=out_path,
+        focus_check=lambda: True,
+        get_foreground_title=lambda: "Counter-Strike 2",
+        window_title="Counter-Strike 2",
     )
     assert out_path.exists()
-    data = json.loads(out_path.read_text())
+    data = json.loads(out_path.read_text(encoding="utf-8"))
     assert "counts_per_px_x" in data
     assert abs(data["counts_per_px_x"] - 10.0) < 1.0  # aprox 10
     assert data["capture_width"] == 1280
