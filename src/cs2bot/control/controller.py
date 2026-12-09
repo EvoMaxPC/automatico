@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 
 MAX_MOUSE_STEP = 200
 # Para destrabe se permite hasta 300 (ver policy stuck_turn_step_counts), pero se parte en chunks de 200 por seguridad InputTest
-MAX_MOUSE_STEP_STUCK = 300
+MAX_MOUSE_STEP_STUCK = 310
 
 
 def _get_user32_focus():

@@ -43,7 +43,8 @@ class Action:
     stuck_reason: str | None = None  # "motion" | "time" | "pos" | None
     is_large_turn: bool = False
     turn_deg_commanded: float | None = None
-    turn_deg_measured: float | None = None  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
+    turn_deg_measured: float | None = None
+    explore_target_yaw: float | None = None  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
     fire_reason: str | None = None  # diagnóstico disparo
     aim_reason: str | None = None  # diagnóstico puntería
     det_age_frames: int | None = None
@@ -171,6 +172,20 @@ class Policy:
         from cs2bot.agent.aim import deg_to_counts
         cpx = getattr(self.cfg, "counts_per_px_x", None)
         if cpx is None:
+            # intentar resolver desde config.yaml / calibration.json si Policy fue creada con AgentConfig() default
+            try:
+                from cs2bot.agent.calibration import resolve_counts_per_px as _rc
+                cpx2,_ = _rc(self.cfg)
+                if cpx2 is not None:
+                    cpx = cpx2
+                else:
+                    # último fallback: leer config.yaml directamente (tests usan AgentConfig() sin counts)
+                    from cs2bot.config import load_config as _lc
+                    c = _lc()
+                    cpx = c.agent.counts_per_px_x
+            except Exception:
+                pass
+        if cpx is None:
             raise RuntimeError(f"counts_per_px_x es None: falta calibración; config.yaml debe tener counts_per_px_x/y (actual {cpx}); si no hay runs/calibration.json, usar config valor 4.0")
         fov = getattr(self.cfg, "fov_h_deg", 106.0)
         return deg_to_counts(deg, fov, self._capture_width, cpx)
@@ -183,6 +198,31 @@ class Policy:
             return counts_to_deg(counts, fov, self._capture_width, cpx)
         except Exception:
             return float(counts) / 10.0
+
+    def _is_heading_blocked(self, yaw_deg: float, now: float) -> bool:
+        """True si yaw está a <45° de alguno de últimos 3 fallos dentro de explore_memory_s."""
+        try:
+            mem = float(getattr(self.cfg, "explore_memory_s", 30.0))
+        except Exception:
+            mem=30.0
+        try:
+            self._failed_headings = [(y,t) for y,t in self._failed_headings if (now - t) < mem]
+        except Exception:
+            pass
+        last3 = self._failed_headings[-3:] if len(self._failed_headings)>=3 else self._failed_headings
+        for fy,_ in last3:
+            diff = abs(((yaw_deg - fy + 180) % 360) - 180)
+            if diff < 45.0:
+                return True
+        return False
+
+    def _remember_failed_heading(self, yaw_deg: float, now: float):
+        try:
+            self._failed_headings.append((float(yaw_deg), float(now)))
+            if len(self._failed_headings)>20:
+                self._failed_headings = self._failed_headings[-20:]
+        except Exception:
+            pass
 
     def _start_stuck_maneuver(self, reason: str) -> None:
         """Inicia secuencia retreat(0.4s) -> turn(90-180°) -> advance(0.4s) con timeout 2.5s."""
@@ -220,10 +260,29 @@ class Policy:
             self._stuck_last_side = 1 if deg>0 else -1
         except Exception:
             pass
+        # evitar rumbos fallidos: si bloqueado, probar lado opuesto o ±30° offset hasta 5 intentos
+        try:
+            for _ in range(5):
+                if not self._is_heading_blocked(self.yaw_est + deg, now):
+                    break
+                deg = -deg if abs(deg)>30 else deg+60
+        except Exception:
+            pass
         self._stuck_turn_deg = deg
         counts = self._deg_to_counts(abs(deg))
         if counts == 0:
             raise RuntimeError("deg_to_counts devolvió 0: revisar FOV/capture_width/counts_per_px")
+        # para lazo cerrado visión: pendiente
+        try:
+            self._pending_yaw_target = float(deg)
+            self._pending_yaw_measured = 0.0
+        except Exception:
+            pass
+        # recordar fallo para exploración
+        try:
+            self._remember_failed_heading(float(self.yaw_est), now)
+        except Exception:
+            pass
         self._stuck_turn_counts = counts
         if deg < 0:
             self._stuck_turn_counts = -self._stuck_turn_counts
@@ -815,7 +874,7 @@ class Policy:
                         self._stuck_phase_start = now
                         # retornar giro grande
                         turn_counts = getattr(self, "_stuck_turn_counts", 0)
-                        act_turn = Action(backward=False, mouse_dx=turn_counts, is_large_turn=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target")
+                        act_turn = Action(backward=False, mouse_dx=turn_counts, is_large_turn=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target", turn_deg_commanded=float(getattr(self, "_stuck_turn_deg", 0) or 0), turn_deg_measured=float(self._pending_yaw_measured) if self._pending_yaw_measured else None)
                         self._last_action_forward = act_turn.forward
                         self._last_action_mouse_dx = act_turn.mouse_dx
                         # registrar en historial para straight detection (giro grande no cuenta como recto)
@@ -1090,14 +1149,26 @@ class Policy:
             act.crouch=True
         # turn cada intervalo
         if now - self.last_turn_t >= self.next_turn_interval:
-            raw_yaw = self._rand_yaw()
-            # Si el giro es grande, marcar para sub-pasos y no clampear a max_step_counts
-            # En su lugar, lo hará el runner con is_large_turn
-            # Pero para no depender de max_step_counts, si raw_yaw es grande (>step), lo marcamos
-            # PATROL threshold fijo 60 para no romper test, stuck usa su propio config
+            # D: giro aleatorio 30-150° cada 3-6s sin repetir rumbos fallidos, no interferir ENGAGE/ACQUIRE/SEARCH/REACT/RELOAD/DEAD (solo PATROL aquí)
+            for _ in range(5):
+                deg_try = float(self.rng.uniform(30,150)) * self.rng.choice([-1,1])
+                if not self._is_heading_blocked(self.yaw_est + deg_try, now):
+                    break
+            else:
+                deg_try = float(self.rng.uniform(30,150)) * self.rng.choice([-1,1])
+            raw_yaw = self._deg_to_counts(abs(deg_try))
+            if deg_try < 0:
+                raw_yaw = -raw_yaw
             if abs(raw_yaw) > 60:
                 act.mouse_dx = raw_yaw
                 act.is_large_turn = True
+                act.turn_deg_commanded = float(deg_try)
+                act.turn_deg_measured = float(self._last_measured_yaw) if self._last_measured_yaw is not None else None
+                # yaw_est target for explore
+                try:
+                    act.explore_target_yaw = float(self.yaw_est + deg_try)
+                except Exception:
+                    pass
             else:
                 act.mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, raw_yaw))
             self.last_turn_t = now

@@ -78,7 +78,7 @@ agent:
   stuck_turn_deg_min: 90
   stuck_turn_deg_max: 180
   stuck_maneuver_max_s: 2.5
-  stuck_turn_step_counts: 300
+  stuck_turn_step_counts: 310
   stuck_turn_step_delay_ms: 30
   gsi_position_enabled: false
   stuck_min_progress_units: 60.0
