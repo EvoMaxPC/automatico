@@ -73,6 +73,7 @@ def run_agent_loop(
     no_fire: bool = False,
     conf_override: float | None = None,
     save_dir: Path | None = None,
+    save_raw_dir: Path | None = None,
     clock: Callable[[], float] = time.monotonic,
     rng: random.Random | None = None,
     focus_check: Callable[[], bool] | None = None,
@@ -100,6 +101,13 @@ def run_agent_loop(
     # si hay calibración, inyectar en cfg efectiva
     if cpx is not None and cpy is not None:
         effective_cfg = effective_cfg.model_copy(update={"counts_per_px_x": cpx, "counts_per_px_y": cpy})
+    # actualizar save_raw params con effective_cfg real
+    try:
+        save_raw_interval = float(getattr(effective_cfg, 'save_raw_interval_s', 0.7))
+        save_raw_max = int(getattr(effective_cfg, 'save_raw_max', 400))
+        save_raw_enabled = bool(getattr(effective_cfg, 'save_raw_enabled', True))
+    except Exception:
+        save_raw_interval=0.7; save_raw_max=400; save_raw_enabled=True
 
     # Tracker y policy
     tracker = Tracker(
@@ -164,6 +172,13 @@ def run_agent_loop(
     saved_engage = 0
     saved_patrol = 0
     last_save_t = 0.0
+    # save-raw
+    save_raw_count = 0
+    last_save_raw_t = 0.0
+    save_raw_interval = float(getattr(effective_cfg if 'effective_cfg' in locals() else cfg.agent, 'save_raw_interval_s', 0.7))
+    save_raw_max = int(getattr(effective_cfg if 'effective_cfg' in locals() else cfg.agent, 'save_raw_max', 400))
+    save_raw_enabled = bool(getattr(effective_cfg if 'effective_cfg' in locals() else cfg.agent, 'save_raw_enabled', True))
+    # re-evaluar con cfg real después de effective_cfg definido? se ajustará luego si necesario
 
     # capture thread
     cap_thread = CaptureThread(capture, clock=clock)
@@ -764,7 +779,53 @@ def run_agent_loop(
                         last_save_t = now
                     except Exception:
                         pass
-
+            # save-raw cada ~0.7s frames sin anotar ENGAGE/ACQUIRE/baja conf <0.45 + txt YOLO
+            if save_raw_dir is not None and save_raw_enabled:
+                try:
+                    save_raw_dir.mkdir(parents=True, exist_ok=True)
+                    # check espacio: si disco <100MB avisar pero seguir?
+                    try:
+                        import shutil as _shu
+                        free = _shu.disk_usage(str(save_raw_dir)).free
+                        if free < 100*1024*1024:
+                            print(f"Aviso: poco espacio en disco para save-raw ({free//1024//1024}MB libres)")
+                    except Exception:
+                        pass
+                    should_raw = False
+                    if (now - last_save_raw_t) >= save_raw_interval and save_raw_count < save_raw_max:
+                        # condicion: ENGAGE/ACQUIRE o baja conf <0.45
+                        low_conf = (best_det_conf is not None and float(best_det_conf) < 0.45) or (target_conf is not None and float(target_conf) < 0.45)
+                        if action.state in ("ENGAGE", "ACQUIRE") or low_conf:
+                            should_raw = True
+                    if should_raw:
+                        # guardar frame sin anotar
+                        import cv2 as _cv2
+                        sec = int(now - start_t)
+                        fname = f"raw_{save_raw_count+1:06d}_t{sec:03d}s_{action.state}.jpg"
+                        out_path = save_raw_dir / fname
+                        _cv2.imwrite(str(out_path), frame)
+                        # pseudo-etiquetas YOLO txt
+                        txt_path = out_path.with_suffix('.txt')
+                        h,w = frame.shape[:2] if hasattr(frame,'shape') else (effective_cfg.capture.width if False else (720,1280))
+                        # usar dets_raw como pseudo
+                        lines_txt=[]
+                        for d in dets_raw:
+                            # YOLO formato: cls cx cy w h normalizado
+                            cx = (d.x1 + d.x2)/2.0 / w if w else 0
+                            cy = (d.y1 + d.y2)/2.0 / h if h else 0
+                            bw = (d.x2 - d.x1) / w if w else 0
+                            bh = (d.y2 - d.y1) / h if h else 0
+                            lines_txt.append(f"{d.cls} {cx:.6f} {cy:.6f} {bw:.6f} {bh:.6f}")
+                        txt_path.write_text("\n".join(lines_txt)+("\n" if lines_txt else ""), encoding="utf-8")
+                        save_raw_count += 1
+                        last_save_raw_t = now
+                        if save_raw_count >= save_raw_max:
+                            print(f"Aviso: save-raw alcanzó máximo {save_raw_max} frames")
+                except Exception as e:
+                    try:
+                        print(f"save-raw error: {e}")
+                    except Exception:
+                        pass
             frame_count += 1
 
             # pequeña pausa para no saturar
@@ -922,9 +983,22 @@ def run_agent_loop(
     lines.append(f"Tiempo en DEAD: {dead_time:.1f}s")
     lines.append(f"Frames guardados ENGAGE: {saved_engage}/40 PATROL: {saved_patrol}/10")
     try:
+        lines.append(f"Frames save-raw: {save_raw_count}/{save_raw_max}")
+    except Exception:
+        pass
+    try:
         resumen_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     except Exception:
         pass
+    # diagnóstico
+    try:
+        from cs2bot.diagnostics import generate_diagnostics
+        generate_diagnostics(output_dir, cfg, summary={"frames": total_frames, "fps": fps_e2e, "state_time": state_time, "stuck_total": stuck_events, "stuck_retries": int(getattr(policy, "stuck_retries", 0)), "max_patrol_stuck_racha": max_patrol_stuck_racha, "e2e_times": e2e_times})
+    except Exception as e:
+        try:
+            print(f"diagnostico error: {e}")
+        except Exception:
+            pass
     # imprimir
     for l in lines:
         print(l)

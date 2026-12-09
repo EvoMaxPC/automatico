@@ -209,6 +209,7 @@ def run(
     conf: float | None = typer.Option(None, "--conf", min=0.0, max=1.0, help="Override conf_acquire."),
     device: str = typer.Option("auto", "--device", help="Dispositivo: auto, cpu, 0."),
     save_dir: Path | None = typer.Option(None, "--save-dir", help="Guarda frames anotados (ENGAGE 40, PATROL 10)."),
+    save_raw: Path | None = typer.Option(None, "--save-raw", help="Guarda frames raw cada 0.7s (ENGAGE/ACQUIRE/baja conf) + txt YOLO."),
 ) -> None:
     """Ejecuta el agente por reglas (Paso 7)."""
     cfg = _load(config_path)
@@ -338,6 +339,7 @@ def run(
             no_fire=no_fire,
             conf_override=conf,
             save_dir=save_dir,
+            save_raw_dir=save_raw,
             emergency=emergency,
         )
         typer.echo(f"Agente terminado. Log en {out_dir}")
@@ -551,6 +553,121 @@ def experiment(
             pass
 
 
+
+@app.command("experiment-sweep")
+def experiment_sweep(
+    param: str = typer.Option(..., "--param", help="Parámetro a variar (ej. agent.aim_gain)"),
+    values: str = typer.Option(..., "--values", help="Valores separados por coma (ej. 0.5,0.7,0.9)"),
+    episodes: int = typer.Option(3, "--episodes", min=1, help="Episodios por valor"),
+    episode_seconds: float = typer.Option(60, "--episode-seconds", min=1, help="Segundos por episodio"),
+    weights: Path = typer.Option(Path("models/v1.pt"), "--weights", help="Ruta a modelo YOLO"),
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    device: str = typer.Option("auto", "--device", help="Dispositivo"),
+    no_fire: bool = typer.Option(False, "--no-fire", help="No disparar"),
+    name: str = typer.Option("sweep", "--name", help="Nombre base sweep"),
+) -> None:
+    """Sweep paramétrico secuencial reutilizando experiment."""
+    try:
+        from cs2bot.experiment.sweep import run_sweep
+        from cs2bot.experiment.runner import apply_set_overrides
+    except Exception as exc:
+        typer.secho(f"Error cargando sweep: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    cfg = _load(config_path)
+    try:
+        assert_safe_environment(cfg)
+    except Exception as exc:
+        typer.secho(f"FALLO: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    from cs2bot.agent.calibration import resolve_counts_per_px
+    cpx, cpy = resolve_counts_per_px(cfg.agent)
+    if (cpx is None or cpy is None) and True:  # allow dry?
+        pass
+    # parse values
+    vals = [v.strip() for v in values.split(",") if v.strip()!=""]
+    if not vals:
+        typer.secho("No hay valores en --values", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    # init deps
+    from cs2bot.control.emergency import EmergencyStop
+    from cs2bot.control.controller import build_controller
+    from cs2bot.capture.screen import ScreenCapture
+    from cs2bot.vision.detector import UltralyticsBackend, Detector
+    try:
+        emergency = EmergencyStop(cfg.input.emergency_key)
+        emergency.start()
+    except Exception as exc:
+        typer.secho(f"Error emergencia: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    gsi_server=None
+    try:
+        from cs2bot.gsi.server import GSIServer
+        gsi_server=GSIServer(cfg)
+        gsi_server.start()
+        typer.echo(f"GSI escuchando en http://{cfg.gsi.host}:{gsi_server.port}")
+    except Exception as exc:
+        typer.secho(f"Error GSI: {exc}", fg=typer.colors.RED, err=True)
+        try:
+            emergency.stop()
+        except Exception:
+            pass
+        raise typer.Exit(code=1) from exc
+    try:
+        capture=ScreenCapture(cfg)
+    except Exception as exc:
+        typer.secho(f"Error captura: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    try:
+        from cs2bot.main import _resolve_device as _res
+        resolved=_res(device)
+    except Exception:
+        resolved=device
+    try:
+        backend=UltralyticsBackend(weights=str(weights), conf=cfg.agent.conf_acquire, device=resolved, imgsz=cfg.agent.imgsz)
+        detector=Detector(backend)
+    except Exception as exc:
+        typer.secho(f"Error detector: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    try:
+        controller=build_controller(cfg, dry_run=False, require_focus=True)
+    except Exception as exc:
+        typer.secho(f"Error controller: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    from cs2bot.config import PROJECT_ROOT
+    output_base=PROJECT_ROOT / cfg.experiment.output_dir / "experiments"
+    output_base.mkdir(parents=True, exist_ok=True)
+    typer.echo(f"Sweep {param} valores {vals} {episodes}x{episode_seconds}s -> {output_base}")
+    try:
+        sweep_dir=run_sweep(cfg=cfg, capture=capture, detector=detector, controller=controller, gsi_server=gsi_server, output_base=output_base, name=name, param=param, values=vals, episodes=episodes, episode_seconds=episode_seconds, weights_path=weights, emergency=emergency, no_fire=no_fire, device=resolved)
+        typer.echo(f"Sweep terminado. Tabla en {sweep_dir/'sweep.md'}")
+        if emergency and getattr(emergency, "triggered", False):
+            typer.secho("Sweep cortado por F10", fg=typer.colors.YELLOW)
+    except KeyboardInterrupt:
+        typer.echo("Interrumpido")
+    except Exception as exc:
+        typer.secho(f"Error sweep: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    finally:
+        try:
+            controller.release_all()
+        except Exception:
+            pass
+        try:
+            controller._emergency.stop()
+        except Exception:
+            pass
+        try:
+            capture.close()
+        except Exception:
+            pass
+        try:
+            gsi_server.stop()
+        except Exception:
+            pass
+        try:
+            emergency.stop()
+        except Exception:
+            pass
 @app.command("experiment-compare")
 def experiment_compare(
     run_a: Path = typer.Argument(..., help="Carpeta experimento A (runs/experiments/... )"),
