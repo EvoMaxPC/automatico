@@ -2995,6 +2995,26 @@ def sim_aim(
     typer.echo(FIXED_WARNING)
 
 
+@app.command("sim-patrol")
+def sim_patrol(
+    seed: int = typer.Option(0, "--seed", help="Seed."),
+    seconds: int = typer.Option(120, "--seconds", help="Segundos simulados."),
+    output_dir: Path = typer.Option(Path("runs/sim_patrol"), "--output-dir", help="Carpeta salida."),
+) -> None:
+    """Simulador 2D offline punto 6 — habitación/pasillo/obstáculo, cobertura solo simulador."""
+    from cs2bot.sim.patrol_sim import run_simulation
+    typer.echo("Simulador 2D offline (modo sin posición) — cobertura solo simulador")
+    r = run_simulation(seed=seed, seconds=float(seconds), output_dir=output_dir)
+    typer.echo(f"cobertura: {r['coverage_pct']:.1f}% ({r['visited']}/{r['reachable']})")
+    typer.echo(f"atascos: {r['atascos']} tiempo máximo atascado: {r['max_stuck']:.2f}s")
+    if r['turn_measured']:
+        avg_m = sum(r['turn_measured'])/len(r['turn_measured'])
+        typer.echo(f"giros medidos: {len(r['turn_measured'])} avg {avg_m:.1f}° (rango 90-180°)")
+    else:
+        typer.echo("giros medidos: 0")
+    typer.echo(f"log: {output_dir / 'log.jsonl'} resumen: {output_dir / 'resumen.txt'} diagnostico: {output_dir / 'diagnostico.txt'}")
+
+
 @app.command("autolabel")
 def autolabel(
     images_dir: Path = typer.Option(..., "--images-dir", help="Carpeta imágenes."),
