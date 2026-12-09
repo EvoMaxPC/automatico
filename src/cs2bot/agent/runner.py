@@ -115,6 +115,8 @@ def run_agent_loop(
     shots = 0
     bursts = 0
     stuck_events = 0
+    stuck_by_time = 0
+    stuck_by_motion = 0
     paused_count = 0
     paused_time = 0.0
     paused_start: float | None = None
@@ -399,6 +401,22 @@ def run_agent_loop(
                 state_last_enter = now
                 if action.state == "STUCK_MANEUVER":
                     stuck_events += 1
+                    # distinguir por policy contadores o stuck_reason
+                    reason = getattr(action, "stuck_reason", None)
+                    if reason == "time":
+                        stuck_by_time += 1
+                    elif reason == "motion":
+                        stuck_by_motion += 1
+                    else:
+                        # fallback: inferir por diferencia entre contadores policy
+                        try:
+                            # policy lleva contadores totales
+                            if getattr(policy, "stuck_by_time", 0) > stuck_by_time:
+                                stuck_by_time = policy.stuck_by_time
+                            if getattr(policy, "stuck_by_motion", 0) > stuck_by_motion:
+                                stuck_by_motion = policy.stuck_by_motion
+                        except Exception:
+                            pass
             # dead time track
             if not agent_state.alive:
                 if dead_start is None:
@@ -563,9 +581,26 @@ def run_agent_loop(
     lines.append(f"Disparos: {shots}")
     lines.append(f"Ráfagas: {bursts}")
     lines.append(f"Atascos: {stuck_events}")
-    # atascos por tiempo + max racha PATROL forward motion<umbral (diagnóstico wall stare)
     try:
-        lines.append(f"atascos_por_tiempo: {stuck_events}")
+        lines.append(f"stuck_total: {stuck_events}")
+    except Exception:
+        pass
+    try:
+        lines.append(f"stuck_by_time: {stuck_by_time}")
+    except Exception:
+        pass
+    try:
+        lines.append(f"stuck_by_motion: {stuck_by_motion}")
+    except Exception:
+        pass
+    try:
+        stuck_maneuver_s = state_time.get("STUCK_MANEUVER", 0.0)
+        lines.append(f"stuck_maneuver_s: {stuck_maneuver_s:.2f}")
+    except Exception:
+        pass
+    # compat alias
+    try:
+        lines.append(f"atascos_por_tiempo: {stuck_by_time}")
     except Exception:
         pass
     try:
@@ -593,6 +628,10 @@ def run_agent_loop(
         "shots": shots,
         "bursts": bursts,
         "stuck": stuck_events,
+        "stuck_total": stuck_events,
+        "stuck_by_time": stuck_by_time,
+        "stuck_by_motion": stuck_by_motion,
+        "stuck_maneuver_s": state_time.get("STUCK_MANEUVER", 0.0),
         "paused": paused_count,
         "paused_time": paused_time,
         "dead_time": dead_time,

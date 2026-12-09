@@ -36,6 +36,7 @@ class Action:
     # para log
     state: str = ""
     target_id: int | None = None
+    stuck_reason: str | None = None  # "motion" | "time" | None
 
 
 class Policy:
@@ -77,6 +78,10 @@ class Policy:
         self._patrol_straight_start: float | None = None  # inicio racha PATROL forward sin giro
         self._last_action_forward: bool = False
         self._last_action_mouse_dx: int = 0
+        # contadores separados para experimento
+        self.stuck_total: int = 0
+        self.stuck_by_motion: int = 0
+        self.stuck_by_time: int = 0
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -306,9 +311,11 @@ class Policy:
                 if self._stuck_low_since is None:
                     self._stuck_low_since = now
                 elif now - self._stuck_low_since >= stuck_time:
-                    # atasco confirmado
+                    # atasco confirmado por motion
                     self._stuck_low_since = None
                     self._patrol_straight_start = None
+                    self.stuck_total += 1
+                    self.stuck_by_motion += 1
                     turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
                     turn = turn * self.rng.choice([-1, 1])
                     act_stuck = Action(
@@ -316,6 +323,7 @@ class Policy:
                         mouse_dx=turn,
                         jump=self.rng.random() < 0.5,
                         state="STUCK_MANEUVER",
+                        stuck_reason="motion",
                     )
                     self._last_action_forward = act_stuck.forward
                     self._last_action_mouse_dx = act_stuck.mouse_dx
@@ -334,6 +342,8 @@ class Policy:
                 elif now - self._patrol_straight_start > max_straight:
                     self._patrol_straight_start = now
                     self._stuck_low_since = None
+                    self.stuck_total += 1
+                    self.stuck_by_time += 1
                     turn = self.rng.randint(self.cfg.patrol.stuck_turn_counts_min, self.cfg.patrol.stuck_turn_counts_max)
                     turn = turn * self.rng.choice([-1, 1])
                     act_time = Action(
@@ -341,6 +351,7 @@ class Policy:
                         mouse_dx=turn,
                         jump=self.rng.random() < 0.5,
                         state="STUCK_MANEUVER",
+                        stuck_reason="time",
                     )
                     self._last_action_forward = act_time.forward
                     self._last_action_mouse_dx = act_time.mouse_dx
