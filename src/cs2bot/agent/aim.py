@@ -54,29 +54,33 @@ def to_counts(
 
 
 def deg_to_counts(deg: float, fov_h_deg: float, capture_width: int, counts_per_px: float | None) -> int:
-    """Convierte grados horizontales a counts de mouse.
+    """Convierte grados horizontales a counts de mouse (proyección perspectiva centro).
 
-    Fórmula:
-        px_por_grado = capture_width / fov_h_deg
-        counts_por_grado = counts_per_px * px_por_grado
+    Fórmula (documentada en config.yaml field fov_h_deg):
+        f_px = (ancho/2) / tan(radianes(fov_h_deg/2))   # distancia focal en px
+        px_por_grado_centro = f_px * π/180               # ≈8.4 px/° para 1280x720 fov 106°
+        counts_por_grado = counts_per_px * px_por_grado_centro
         counts = grados * counts_por_grado
 
-    Ej: width 1280, fov 106° => px/deg ≈12.07, con counts_per_px 4.0 => ~48.3 counts/deg,
-    135° => ~6520 counts. Documentado en config.yaml field fov_h_deg.
-    Si counts_per_px es None, retorna 0.
+    Ej: width 1280, fov 106° => f≈482 px, px/deg≈8.42, con counts_per_px 4.0 => ~33.7 counts/deg,
+    135° => ~4535 counts. Si counts_per_px es None, retorna 0.
     """
     if counts_per_px is None or fov_h_deg <= 0 or capture_width <= 0:
         return 0
-    px_per_deg = capture_width / fov_h_deg
+    import math
+    f_px = (capture_width / 2.0) / math.tan(math.radians(fov_h_deg / 2.0))
+    px_per_deg = f_px * math.pi / 180.0
     counts_per_deg = counts_per_px * px_per_deg
     return int(round(deg * counts_per_deg))
 
 
 def counts_to_deg(counts: int, fov_h_deg: float, capture_width: int, counts_per_px: float | None) -> float:
-    """Inversa de deg_to_counts: convierte counts a grados."""
+    """Inversa de deg_to_counts: convierte counts a grados (centro)."""
     if counts_per_px is None or counts_per_px == 0 or fov_h_deg <= 0 or capture_width <= 0:
         return 0.0
-    px_per_deg = capture_width / fov_h_deg
+    import math
+    f_px = (capture_width / 2.0) / math.tan(math.radians(fov_h_deg / 2.0))
+    px_per_deg = f_px * math.pi / 180.0
     counts_per_deg = counts_per_px * px_per_deg
     return float(counts) / counts_per_deg
 

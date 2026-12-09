@@ -41,6 +41,9 @@ class Action:
     stuck_reason: str | None = None  # "motion" | "time" | None
     is_large_turn: bool = False  # si True, runner debe hacer sub-pasos ≤60 cada ~10ms
     fire_reason: str | None = None  # diagnóstico disparo
+    aim_reason: str | None = None  # diagnóstico puntería
+    det_age_frames: int | None = None
+    coasting: bool = False
 
 
 class Policy:
@@ -105,6 +108,17 @@ class Policy:
         self.stuck_total: int = 0
         self.stuck_by_motion: int = 0
         self.stuck_by_time: int = 0
+        self.stuck_retries: int = 0
+        # lazo cerrado ENGAGE
+        self._last_aim_move_frame_t: float | None = None
+        self._last_aim_move_seq: int | None = None
+        # ventana atascó por fracción
+        self._stuck_window: deque[tuple[float, float]] = deque(maxlen=256)  # (now, motion_score)
+        self._stuck_window_frac_actual: float = 0.0
+        # para comparar escena antes/después de destrabe
+        self._pre_stuck_frame_hash: str | None = None
+        self._pre_stuck_motion: float | None = None
+        self._stuck_retry_count: int = 0
 
     def _rand_turn_interval(self) -> float:
         lo, hi = self.cfg.patrol.turn_interval_s
@@ -220,6 +234,11 @@ class Policy:
         diff_history: list[float] | None = None,
         motion_score: float | None = None,
         motion_time_s: float | None = None,
+        frame_seq: int | None = None,
+        frame_repeated: bool = False,
+        det_age_frames: int | None = None,
+        coasting: bool | None = None,
+        frame_hash: str | None = None,
     ) -> Action:
         now = self.clock()
         # resolver motion_score (prioridad: param explícito, luego último de diff_history, luego diff_metric)
@@ -290,32 +309,150 @@ class Policy:
                 self._last_action_mouse_dx = act_s.mouse_dx
                 return act_s
 
-        # ENGAGE
+        # ENGAGE — lazo cerrado
         if target is not None:
-            # hay blanco confirmado -> ENGAGE
+            # resolver det_age_frames / coasting si no vienen del runner
+            _det_age = det_age_frames
+            if _det_age is None:
+                try:
+                    _det_age = int(getattr(target, "misses", 0))
+                except Exception:
+                    _det_age = 0
+            _coasting = coasting
+            if _coasting is None:
+                _coasting = _det_age is not None and _det_age > 0
+            # si coasting: no mover y no disparar (stale_track)
+            if _coasting:
+                self._transition(StateName.ENGAGE)
+                self.last_target = target
+                act_coast = Action(
+                    mouse_dx=0,
+                    mouse_dy=0,
+                    fire=False,
+                    fire_reason="stale_track",
+                    aim_reason="coasting",
+                    state=self.state.value,
+                    target_id=target.id,
+                    det_age_frames=_det_age,
+                    coasting=True,
+                )
+                self._last_action_forward = act_coast.forward
+                self._last_action_mouse_dx = act_coast.mouse_dx
+                return act_coast
+            # frame repetido: no recalcular
+            if frame_repeated:
+                self._transition(StateName.ENGAGE)
+                self.last_target = target
+                act_rep = Action(
+                    mouse_dx=0,
+                    mouse_dy=0,
+                    fire=False,
+                    fire_reason="stale_track",
+                    aim_reason="waiting_settle",
+                    state=self.state.value,
+                    target_id=target.id,
+                    det_age_frames=_det_age,
+                    coasting=False,
+                )
+                self._last_action_forward = act_rep.forward
+                self._last_action_mouse_dx = act_rep.mouse_dx
+                return act_rep
+            # waiting_settle: esperar frame capturado después de movimiento + settle_ms
+            try:
+                settle_ms = int(getattr(self.cfg, "aim_settle_ms", 80))
+            except Exception:
+                settle_ms = 80
+            if self._last_aim_move_frame_t is not None and frame_t is not None:
+                # si el frame actual es el mismo que causó el último movimiento, esperar
+                # y si no ha pasado settle_ms desde ese frame, esperar
+                try:
+                    if frame_t - self._last_aim_move_frame_t < (settle_ms / 1000.0):
+                        self._transition(StateName.ENGAGE)
+                        self.last_target = target
+                        act_wait = Action(
+                            mouse_dx=0,
+                            mouse_dy=0,
+                            fire=False,
+                            fire_reason="stale_track" if settle_ms > 0 else "no_target",
+                            aim_reason="waiting_settle",
+                            state=self.state.value,
+                            target_id=target.id,
+                            det_age_frames=_det_age,
+                            coasting=False,
+                        )
+                        # no actualizar last_aim, mantener
+                        self._last_action_forward = act_wait.forward
+                        self._last_action_mouse_dx = act_wait.mouse_dx
+                        return act_wait
+                except Exception:
+                    pass
+            # hay blanco confirmado -> ENGAGE normal
             self._transition(StateName.ENGAGE)
             self.last_target = target
             # calcular error
-            from cs2bot.agent.aim import aim_point, to_counts, should_fire
+            from cs2bot.agent.aim import aim_point, should_fire
 
             aim_x, aim_y = aim_point(target.det, self.cfg.aim_height_frac)
             err_x = aim_x - self.cfg.crosshair_xy[0]
             err_y = aim_y - self.cfg.crosshair_xy[1]
+            # determinar aim_reason y movimiento sin recorte ciego
+            dx = dy = 0
+            aim_reason = "aim"
             if latency_block:
+                aim_reason = "waiting_settle"
                 dx, dy = 0, 0
             else:
-                dx, dy = to_counts(err_x, err_y, self.cfg)
-                if dx != 0 or dy != 0:
-                    self.last_move_t = frame_t
+                # deadzone
+                try:
+                    dz = int(self.cfg.aim_deadzone_px)
+                except Exception:
+                    dz = 2
+                if abs(err_x) < dz and abs(err_y) < dz:
+                    dx, dy = 0, 0
+                    aim_reason = "deadzone"
+                else:
+                    # calcular raw counts para detectar clip
+                    try:
+                        cpx = getattr(self.cfg, "counts_per_px_x", None)
+                        cpy = getattr(self.cfg, "counts_per_px_y", None)
+                        gain = float(getattr(self.cfg, "aim_gain", 0.6))
+                        max_step = int(getattr(self.cfg, "max_step_counts", 400))
+                    except Exception:
+                        cpx = cpy = None
+                        gain = 0.6
+                        max_step = 400
+                    raw_dx = err_x * (cpx if cpx is not None else 0) * gain if cpx is not None else 0
+                    raw_dy = err_y * (cpy if cpy is not None else 0) * gain if cpy is not None else 0
+                    # usar helper to_counts para clamp real
+                    from cs2bot.agent.aim import to_counts as _to_counts
+                    dx, dy = _to_counts(err_x, err_y, self.cfg)
+                    if dx != 0 or dy != 0:
+                        # si raw excedía max_step, es clip
+                        if abs(raw_dx) > max_step or abs(raw_dy) > max_step:
+                            aim_reason = "max_step_clipped"
+                        else:
+                            aim_reason = "aim"
+                        self.last_move_t = frame_t
+                        # registrar para settle: guardar frame_t que disparó movimiento
+                        try:
+                            self._last_aim_move_frame_t = float(frame_t) if frame_t is not None else now
+                            if frame_seq is not None:
+                                self._last_aim_move_seq = int(frame_seq)
+                        except Exception:
+                            self._last_aim_move_frame_t = now
+                    else:
+                        # dx 0 pero no deadzone => deadzone ya manejado, sino es aim sin movimiento (pequeño?)
+                        if abs(err_x) < dz and abs(err_y) < dz:
+                            aim_reason = "deadzone"
+                        else:
+                            aim_reason = "aim"
             # fuego con diagnóstico fire_reason
             can_fire_tolerance = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
-            # determinar fire_reason base en policy (sin burst/no_fire, que lo ajusta runner)
             fire_reason = None
             if agent_state.ammo_clip is not None and agent_state.ammo_clip == 0:
                 fire_reason = "ammo_empty"
                 can_fire = False
             elif agent_state.ammo_clip is None:
-                # no bloquear por desconocido: registrar ammo_unknown pero permitir disparo si tolerancia ok
                 if can_fire_tolerance:
                     fire_reason = "ammo_unknown"
                     can_fire = True
@@ -328,7 +465,14 @@ class Policy:
             else:
                 fire_reason = "fire"
                 can_fire = True
-            # strafe en ENGAGE: si strafe_while_firing=False y está en tolerancia de disparo, no hacer strafe (counter-strafe para precisión)
+            # si estamos en waiting_settle o deadzone, no disparar con stale? pero spec dice solo coasting no dispara
+            # mantener can_fire según tolerancia; si aim_reason waiting_settle, no disparar por precaución
+            if aim_reason == "waiting_settle":
+                # no disparar mientras espera settle
+                can_fire = False
+                if fire_reason == "fire":
+                    fire_reason = "stale_track"
+            # strafe en ENGAGE
             strafe_dir = 0
             allow_strafe = True
             if not getattr(self.cfg, "strafe_while_firing", False) and can_fire:
@@ -337,7 +481,6 @@ class Policy:
                 self.engage_strafe_toggle *= -1
                 self.last_engage_strafe_t = now
                 strafe_dir = self.engage_strafe_toggle
-            # mantener forward? En ENGAGE no, strafe leve
             act_engage = Action(
                 left=(strafe_dir == -1),
                 right=(strafe_dir == 1),
@@ -345,10 +488,12 @@ class Policy:
                 mouse_dy=dy,
                 fire=can_fire,
                 fire_reason=fire_reason,
+                aim_reason=aim_reason,
                 state=self.state.value,
                 target_id=target.id,
+                det_age_frames=_det_age,
+                coasting=False,
             )
-            # guardar para diagnóstico de atasco (forward/mouse)
             self._last_action_forward = act_engage.forward
             self._last_action_mouse_dx = act_engage.mouse_dx
             return act_engage
@@ -463,9 +608,44 @@ class Policy:
                         self._last_action_mouse_dx = act_adv2.mouse_dx
                         return act_adv2
                     else:
-                        # secuencia completa
+                        # secuencia completa: verificar si pared sigue igual (reintento)
+                        try:
+                            max_retries = int(getattr(self.cfg, "stuck_max_retries", 2))
+                        except Exception:
+                            max_retries = 2
+                        should_retry = False
+                        try:
+                            if self._stuck_retry_count < max_retries and frame_hash is not None and self._pre_stuck_frame_hash is not None:
+                                # si hash igual y motion sigue bajo, es misma pared
+                                cur_motion_tmp = motion_score
+                                if cur_motion_tmp is None and diff_history and len(diff_history) > 0:
+                                    cur_motion_tmp = float(diff_history[-1])
+                                thresh_tmp = float(getattr(self.cfg, "stuck_motion_thresh", self.cfg.patrol.stuck_diff_threshold))
+                                if frame_hash == self._pre_stuck_frame_hash and cur_motion_tmp is not None and cur_motion_tmp < thresh_tmp:
+                                    should_retry = True
+                        except Exception:
+                            pass
+                        if should_retry:
+                            self._stuck_retry_count += 1
+                            self.stuck_retries += 1
+                            # actualizar pre hash para siguiente comparación
+                            self._pre_stuck_frame_hash = frame_hash
+                            # iniciar nuevo giro con otro ángulo
+                            # reutilizar _start_stuck_maneuver pero mantener reason
+                            reason = getattr(self, "_stuck_seq_reason", "motion")
+                            self._start_stuck_maneuver(reason)
+                            # _start ya reseteó retry_count? No, mantener
+                            # restaurar retry_count tras _start (que no lo toca)
+                            # pero _start reinicia fase retreat, volver a emitir retreat
+                            act_retry = Action(backward=True, state="STUCK_MANEUVER", stuck_reason=reason, fire_reason="no_target")
+                            self._last_action_forward = act_retry.forward
+                            self._last_action_mouse_dx = act_retry.mouse_dx
+                            return act_retry
+                        # no retry: terminar
                         self._stuck_seq_active = False
                         self._stuck_phase = None
+                        self._pre_stuck_frame_hash = None
+                        self._stuck_retry_count = 0
                         self._transition(StateName.PATROL)
                         # caer a PATROL normal
                 else:
@@ -496,32 +676,74 @@ class Policy:
         cur_motion = motion_score
         if cur_motion is None and diff_history is not None and len(diff_history) > 0:
             cur_motion = float(diff_history[-1])
+        # Actualizar ventana de atasco por fracción
+        try:
+            self._stuck_window.append((now, cur_motion))
+        except Exception:
+            pass
+        try:
+            # podar ventana por stuck_time_s
+            cutoff = now - float(stuck_time)
+            while self._stuck_window and self._stuck_window[0][0] < cutoff:
+                self._stuck_window.popleft()
+        except Exception:
+            pass
+        # calcular fracción de frames bajos en ventana
+        try:
+            total_win = len(self._stuck_window)
+            if total_win >= 5:
+                low_cnt = sum(1 for _, ms in self._stuck_window if ms is not None and ms < thresh)
+                frac_actual = low_cnt / total_win if total_win > 0 else 0.0
+            else:
+                # no hay suficientes frames, no computar fracción válida
+                low_cnt = 0
+                frac_actual = 0.0
+            self._stuck_window_frac_actual = float(frac_actual)
+        except Exception:
+            self._stuck_window_frac_actual = 0.0
+            total_win = 0
+            low_cnt = 0
+            frac_actual = 0.0
+        try:
+            stuck_window_frac = float(getattr(self.cfg, "stuck_window_frac", 0.8))
+        except Exception:
+            stuck_window_frac = 0.8
 
-        # Criterio principal: PATROL forward + sin giro + motion bajo umbral durante stuck_time
+        # Criterio principal: PATROL forward + sin giro grande + fracción ventana >= thresh
         if self.state == StateName.PATROL:
-            # usar forward del último paso (si no hay, asumir PATROL default forward True)
             last_forward = getattr(self, "_last_action_forward", True)
             if last_forward is None:
                 last_forward = True
             is_forward = last_forward
-
-            is_low_motion = cur_motion is not None and cur_motion < thresh
             had_turn = had_recent_turn
-
-            if is_forward and not had_turn and is_low_motion:
-                if self._stuck_low_since is None:
-                    self._stuck_low_since = now
-                elif now - self._stuck_low_since >= stuck_time:
-                    # atasco confirmado por motion -> iniciar secuencia
-                    self._stuck_low_since = None
-                    self._patrol_straight_start = None
-                    self._start_stuck_maneuver("motion")
-                    # retornar primer fase (retreat) inmediatamente
-                    act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="motion", fire_reason="no_target")
-                    self._last_action_forward = act_init.forward
-                    self._last_action_mouse_dx = act_init.mouse_dx
-                    return act_init
-            else:
+            # verificar si hubo giro grande reciente en ventana stuck_time_s (para no declarar atasco tras giro)
+            had_large_turn_recent = False
+            try:
+                cutoff_large = now - float(stuck_time)
+                for t, deg in self._turn_history:
+                    if t >= cutoff_large and abs(deg) > 10.0:  # >10° considerado grande para atascó por ventana
+                        had_large_turn_recent = True
+                        break
+            except Exception:
+                pass
+            # condición ventana: al menos 5 frames, fracción >= stuck_window_frac, forward y sin giro grande
+            if is_forward and not had_turn and not had_large_turn_recent and total_win >= 5 and frac_actual >= stuck_window_frac:
+                # atasco por ventana
+                self._stuck_low_since = None
+                self._patrol_straight_start = None
+                # guardar escena previa si tenemos hash
+                if frame_hash is not None:
+                    self._pre_stuck_frame_hash = frame_hash
+                    self._pre_stuck_motion = cur_motion
+                    self._stuck_retry_count = 0
+                self._start_stuck_maneuver("motion")
+                act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="motion", fire_reason="no_target", aim_reason=None)
+                self._last_action_forward = act_init.forward
+                self._last_action_mouse_dx = act_init.mouse_dx
+                return act_init
+            # fallback: si no cumple ventana pero cur_motion es bajo, mantener _stuck_low_since para compat? No, reemplaza continuo
+            # limpiar _stuck_low_since
+            if not (is_forward and not had_turn and cur_motion is not None and cur_motion < thresh):
                 self._stuck_low_since = None
 
             # Fallback: PATROL recto > patrol_max_straight_s con ángulo acumulado < straight_max_turn_deg

@@ -86,6 +86,9 @@ agent:
   # counts = grados * counts_por_grado
   fov_h_deg: 106.0
   straight_max_turn_deg: 30.0
+  aim_settle_ms: 80
+  stuck_window_frac: 0.8
+  stuck_max_retries: 2
   patrol:
     yaw_sweep_counts: 300
     turn_interval_s: [3.0, 6.0]

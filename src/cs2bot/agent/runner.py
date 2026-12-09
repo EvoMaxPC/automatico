@@ -22,6 +22,22 @@ from cs2bot.agent.policy import Policy, Action
 from cs2bot.agent.motion import MotionBuffer, frame_diff_metric
 from cs2bot.agent.aim import BurstController
 from cs2bot.vision.detector import Detection
+import hashlib
+import math
+import statistics
+
+def _frame_hash_small(frame: np.ndarray) -> str:
+    \"\"\"Hash corto de imagen reducida 32x18 gris (para detectar frame repetido).\"\"\"
+    try:
+        small = cv2.resize(frame, (32, 18), interpolation=cv2.INTER_AREA)
+        if len(small.shape) == 3:
+            gray = cv2.cvtColor(small, cv2.COLOR_BGR2GRAY)
+        else:
+            gray = small
+        # md5 8 chars
+        return hashlib.md5(gray.tobytes()).hexdigest()[:8]
+    except Exception:
+        return "00000000"
 
 logger = logging.getLogger(__name__)
 
@@ -135,6 +151,15 @@ def run_agent_loop(
     patrol_low_start: float | None = None
     metrics_state: dict = {}
     fire_reason_counts: dict[str, int] = {}
+    aim_reason_counts: dict[str, int] = {}
+    frame_age_values: list[float] = []
+    frame_repeated_total: int = 0
+    prev_frame_hash: str | None = None
+    stuck_window_history: list[tuple[float, float]] = []  # (now, motion_score)
+    stuck_retries_total: int = 0
+    # para comparar escena antes/después de destrabe
+    pre_stuck_hash: str | None = None
+    pre_stuck_motion: float | None = None
     # save-dir manejo
     saved_engage = 0
     saved_patrol = 0
@@ -396,6 +421,23 @@ def run_agent_loop(
                 continue
             last_frame_id = fid
             t0 = clock()
+            # diagnóstico frame
+            frame_seq = int(fid)
+            try:
+                frame_hash = _frame_hash_small(frame)
+            except Exception:
+                frame_hash = "00000000"
+            frame_repeated = prev_frame_hash is not None and frame_hash == prev_frame_hash
+            if frame_repeated:
+                frame_repeated_total += 1
+            prev_frame_hash = frame_hash
+            try:
+                frame_age_ms = round((t0 - frame_t) * 1000.0, 1) if frame_t is not None else 0.0
+            except Exception:
+                frame_age_ms = 0.0
+            frame_age_values.append(float(frame_age_ms))
+            # para comparar escena post-destrabe, guardar pre hash si se inicia maniobra
+            # se actualizará después de policy si entra en STUCK_MANEUVER
 
             # actualizar GSI
             try:
@@ -435,6 +477,12 @@ def run_agent_loop(
             confirmed = tracker.confirmed_tracks
             unconfirmed = [t for t in tracker.tracks if not t.confirmed]
             target = tracker.select_target(effective_cfg.crosshair_xy, effective_cfg.aim_height_frac)
+            # det_age / coasting para lazo cerrado
+            try:
+                det_age_frames = int(target.misses) if target is not None and hasattr(target, "misses") else None
+            except Exception:
+                det_age_frames = None
+            coasting = det_age_frames is not None and det_age_frames > 0
 
             # motion diff con MotionBuffer 0.3s + ignore_zones (corrige pared)
             motion_score: float | None = None
@@ -509,9 +557,32 @@ def run_agent_loop(
                 logger.debug(f"motion error: {exc}")
             prev_frame = frame.copy() if hasattr(frame, "copy") else frame
 
-            # policy con motion_score
+            # actualizar ventana para log de stuck_window_frac_actual (runner)
             try:
-                action = policy.update(agent_state, confirmed, unconfirmed, target, frame_t, diff_history=diff_history, motion_score=motion_score, motion_time_s=metrics_state.get("stuck_accum_s"))
+                stuck_window_history.append((now, motion_score))
+                try:
+                    window_s = float(getattr(effective_cfg, "stuck_time_s", 1.5))
+                except Exception:
+                    window_s = 1.5
+                cutoff = now - window_s
+                while stuck_window_history and stuck_window_history[0][0] < cutoff:
+                    stuck_window_history.pop(0)
+                total_w = len(stuck_window_history)
+                if total_w >= 5:
+                    low_w = sum(1 for _, ms in stuck_window_history if ms is not None and ms < getattr(effective_cfg, "stuck_motion_thresh", 2.5))
+                    frac_w = low_w / total_w if total_w else 0.0
+                else:
+                    frac_w = 0.0
+                metrics_state["stuck_window_frac_actual"] = round(float(frac_w), 2)
+            except Exception:
+                metrics_state["stuck_window_frac_actual"] = 0.0
+            # policy con motion_score + diagnósticos
+            try:
+                action = policy.update(
+                    agent_state, confirmed, unconfirmed, target, frame_t,
+                    diff_history=diff_history, motion_score=motion_score, motion_time_s=metrics_state.get("stuck_accum_s"),
+                    frame_seq=frame_seq, frame_repeated=frame_repeated, det_age_frames=det_age_frames, coasting=coasting, frame_hash=frame_hash,
+                )
             except Exception as e:
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
@@ -581,25 +652,51 @@ def run_agent_loop(
             # fire_reason para diagnóstico
             fire_reason_log = getattr(action, "fire_reason", None)
             if fire_reason_log is None:
-                # fallback: si no seteado, inferir
                 if getattr(action, "fire", False):
                     fire_reason_log = "fire"
                 else:
                     fire_reason_log = "no_target"
+            # aim_reason
+            aim_reason_log = getattr(action, "aim_reason", None)
+            if aim_reason_log is None:
+                # inferir si no seteado: si hay target y no hay fire, etc.
+                if getattr(action, "mouse_dx", 0) == 0 and getattr(action, "mouse_dy", 0) == 0:
+                    aim_reason_log = "deadzone" if target else "no_target"
+                    # corregir si estamos en ENGAGE pero sin movimiento por coasting
+                    if getattr(action, "coasting", False):
+                        aim_reason_log = "coasting"
+                else:
+                    aim_reason_log = "aim"
             weapon_log = getattr(agent_state, "weapon", None) or getattr(agent_state, "weapon_name", None)
             # contar por motivo
             try:
                 fire_reason_counts[fire_reason_log] = fire_reason_counts.get(fire_reason_log, 0) + 1
             except Exception:
                 pass
+            try:
+                aim_reason_counts[aim_reason_log] = aim_reason_counts.get(aim_reason_log, 0) + 1
+            except Exception:
+                pass
+            # stuck_window_frac_actual del policy si existe
+            try:
+                stuck_window_frac_actual = float(getattr(policy, "_stuck_window_frac_actual", metrics_state.get("stuck_window_frac_actual", 0.0)))
+            except Exception:
+                stuck_window_frac_actual = float(metrics_state.get("stuck_window_frac_actual", 0.0))
             log_entry = {
                 "t": round(now - start_t, 3),
                 "state": action.state,
+                "frame_seq": int(frame_seq) if 'frame_seq' in locals() else int(frame_count),
+                "frame_age_ms": float(frame_age_ms) if 'frame_age_ms' in locals() else 0.0,
+                "frame_hash": str(frame_hash) if 'frame_hash' in locals() else "",
+                "frame_repeated": bool(frame_repeated) if 'frame_repeated' in locals() else False,
+                "det_age_frames": int(det_age_frames) if det_age_frames is not None else None,
+                "coasting": bool(getattr(action, "coasting", False) if hasattr(action, "coasting") else bool(coasting) if 'coasting' in locals() else False),
                 "dets_raw": len(dets_raw),
                 "dets_filt": len(dets_filt),
                 "motion_score": metrics_state.get("motion_score"),
                 "stuck_candidate": metrics_state.get("stuck_candidate", False),
                 "stuck_accum_s": metrics_state.get("stuck_accum_s", 0.0),
+                "stuck_window_frac_actual": stuck_window_frac_actual,
                 "target_id": target.id if target else None,
                 "err_x": err_x,
                 "err_y": err_y,
@@ -617,6 +714,7 @@ def run_agent_loop(
                     "reload": action.reload,
                 },
                 "fire_reason": fire_reason_log,
+                "aim_reason": aim_reason_log,
                 "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
                 "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
                 "alive": agent_state.alive,
@@ -752,21 +850,50 @@ def run_agent_loop(
         pass
     # diagnóstico fuego: conteo por fire_reason
     try:
-        # asegurar todas las claves esperadas en el resumen aunque 0
-        all_reasons = ["fire","out_of_tolerance","ammo_empty","ammo_unknown","shot_interval","burst_pause","reloading","no_target","no_fire_flag"]
+        all_reasons = ["fire","out_of_tolerance","ammo_empty","ammo_unknown","shot_interval","burst_pause","reloading","no_target","no_fire_flag","stale_track"]
         parts = []
         for r in all_reasons:
             c = fire_reason_counts.get(r, 0)
             parts.append(f"{r}={c}")
-        # incluir también otras razones inesperadas
         for k, v in fire_reason_counts.items():
             if k not in all_reasons:
                 parts.append(f"{k}={v}")
         lines.append("fire_reason_counts: " + ", ".join(parts))
-        # también log detallado individual
         for r in all_reasons:
             if fire_reason_counts.get(r, 0) > 0 or r in ("fire","out_of_tolerance"):
                 lines.append(f"  fire_reason {r}: {fire_reason_counts.get(r,0)}")
+    except Exception:
+        pass
+    try:
+        all_aim = ["aim","deadzone","coasting","max_step_clipped","waiting_settle"]
+        parts_a = []
+        for r in all_aim:
+            c = aim_reason_counts.get(r, 0)
+            parts_a.append(f"{r}={c}")
+        for k, v in aim_reason_counts.items():
+            if k not in all_aim:
+                parts_a.append(f"{k}={v}")
+        lines.append("aim_reason_counts: " + ", ".join(parts_a))
+        for r in all_aim:
+            if aim_reason_counts.get(r,0) > 0 or r=="aim":
+                lines.append(f"  aim_reason {r}: {aim_reason_counts.get(r,0)}")
+    except Exception:
+        pass
+    try:
+        med_age = statistics.median(frame_age_values) if frame_age_values else 0.0
+        lines.append(f"frames_repetidos: {frame_repeated_total}")
+        lines.append(f"mediana_frame_age_ms: {med_age:.1f}")
+    except Exception:
+        pass
+    try:
+        # stuck_retries desde policy
+        retries = int(getattr(policy, "stuck_retries", 0))
+        lines.append(f"stuck_retries: {retries}")
+    except Exception:
+        pass
+    try:
+        # para compat, también reportar mediana frame_age en métrica
+        lines.append(f"stuck_window_frac_actual_mediana: {metrics_state.get('stuck_window_frac_actual',0.0):.2f}")
     except Exception:
         pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
@@ -800,4 +927,8 @@ def run_agent_loop(
         "max_patrol_stuck_racha": max_patrol_stuck_racha,
         "e2e_times": e2e_times,
         "fire_reason_counts": fire_reason_counts,
+        "aim_reason_counts": aim_reason_counts,
+        "frames_repetidos": frame_repeated_total,
+        "mediana_frame_age_ms": statistics.median(frame_age_values) if frame_age_values else 0.0,
+        "stuck_retries": int(getattr(policy, "stuck_retries", 0)),
     }

@@ -169,8 +169,12 @@ class AgentConfig(BaseModel):
     stuck_maneuver_max_s: float = Field(default=2.5, ge=0.5, le=10.0, description="Timeout máximo total de maniobra de destrabe")
     stuck_turn_step_counts: int = Field(default=60, ge=10, le=200, description="Máximo counts por sub-paso en giro grande")
     stuck_turn_step_delay_ms: int = Field(default=10, ge=1, le=100, description="Delay entre sub-pasos de giro grande (ms)")
-    fov_h_deg: float = Field(default=106.0, ge=60.0, le=150.0, description="FOV horizontal en grados para conversión deg->counts (px/deg = width/fov)")
+    fov_h_deg: float = Field(default=106.0, ge=60.0, le=150.0, description="FOV horizontal en grados para conversión deg->counts con px_por_grado_centro=(ancho/2)/tan(radianes(fov/2))")
     straight_max_turn_deg: float = Field(default=30.0, ge=5.0, le=90.0, description="Desplazamiento angular acumulado máximo para considerar trayecto recto en ventana patrol_max_straight_s")
+    # Diagnóstico y lazo cerrado
+    aim_settle_ms: int = Field(default=80, ge=0, le=500, description="Espera tras emitir movimiento de cámara antes de recalcular puntería; requiere frame capturado después de movimiento + este ms")
+    stuck_window_frac: float = Field(default=0.8, ge=0.0, le=1.0, description="Fracción de frames en ventana stuck_time_s con motion bajo umbral para declarar atasco (ventana)")
+    stuck_max_retries: int = Field(default=2, ge=0, le=5, description="Máx reintentos de giro si escena post-destrabe sigue igual (pared)")
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(
