@@ -12,35 +12,39 @@ def extract_gsi_stats(gs) -> dict[str, Any]:
     """Extrae kills/deaths/assists/damage desde GameState.
 
     Campos existentes en modelo real: player.match_stats {kills, deaths, assists},
-    player.state.round_totaldmg (daño por ronda), etc.
+    player.state.round_totaldmg (daño por ronda), y map.round para verificar ronda.
     Si no existen, devuelve None y se documenta no inventar.
+    Retorna también round y received_at para validación de recencia/daño.
     """
     if gs is None:
-        return {"kills": None, "deaths": None, "assists": None, "damage": None}
+        return {"kills": None, "deaths": None, "assists": None, "damage": None, "round": None, "received_at": None}
     try:
-        # match_stats
         ms = {}
         if getattr(gs, "player", None) is not None:
             ms = getattr(gs.player, "match_stats", {}) or {}
         kills = ms.get("kills") if isinstance(ms, dict) else None
         deaths = ms.get("deaths") if isinstance(ms, dict) else None
         assists = ms.get("assists") if isinstance(ms, dict) else None
-        # damage: probar varios lugares
         damage = None
         if getattr(gs, "player", None) is not None and getattr(gs.player, "state", None) is not None:
             st = gs.player.state
-            # round_totaldmg es el más común en sample
             for attr in ("round_totaldmg", "damage", "total_damage", "round_damage"):
                 if hasattr(st, attr):
                     v = getattr(st, attr)
                     if v is not None:
                         damage = v
                         break
-                # también dict-like?
                 if isinstance(st, dict) and attr in st:
                     damage = st[attr]
                     break
-        # asegurar que sean int/float o None
+        # round: map.round (verificar nombre real en gsi/models.py)
+        rnd = None
+        try:
+            if getattr(gs, "map", None) is not None:
+                rnd = getattr(gs.map, "round", None)
+        except Exception:
+            rnd = None
+        recv = getattr(gs, "received_at", None)
         def norm(v):
             if v is None:
                 return None
@@ -51,25 +55,96 @@ def extract_gsi_stats(gs) -> dict[str, Any]:
                     return float(v)
                 except Exception:
                     return None
-        return {"kills": norm(kills), "deaths": norm(deaths), "assists": norm(assists), "damage": norm(damage)}
+        return {"kills": norm(kills), "deaths": norm(deaths), "assists": norm(assists), "damage": norm(damage), "round": rnd, "received_at": recv}
     except Exception:
-        return {"kills": None, "deaths": None, "assists": None, "damage": None}
+        return {"kills": None, "deaths": None, "assists": None, "damage": None, "round": None, "received_at": None}
 
 
-def delta_stats(start: dict, end: dict) -> dict[str, Any]:
-    """Delta end-start si ambos no None, sino None."""
+def get_recent_snapshot(gsi_server, max_age_s: float = 3.0, wait_s: float = 3.0, poll_interval: float = 0.1) -> dict[str, Any] | None:
+    """Obtiene snapshot GSI reciente (<max_age_s). Si no hay, espera hasta wait_s.
+
+    Usa time.time() para comparar con received_at (que es time.time()).
+    Si gsi_server es None o no hay dato reciente, retorna dict con todos None.
+    """
+    import time
+    deadline = time.time() + wait_s
+    while True:
+        gs = None
+        try:
+            gs = gsi_server.latest() if gsi_server else None
+        except Exception:
+            gs = None
+        if gs is not None:
+            try:
+                recv = getattr(gs, "received_at", None)
+                if recv is not None:
+                    age = time.time() - float(recv)
+                    if age < max_age_s:
+                        return extract_gsi_stats(gs)
+                else:
+                    # si no tiene timestamp, asumir reciente si existe
+                    return extract_gsi_stats(gs)
+            except Exception:
+                pass
+        if time.time() >= deadline:
+            break
+        time.sleep(poll_interval)
+    # si no hay reciente, devolver todo None
+    return {"kills": None, "deaths": None, "assists": None, "damage": None, "round": None, "received_at": None}
+
+
+def delta_stats(start: dict, end: dict) -> tuple[dict[str, Any], bool]:
+    """Delta robusto: si final<inicial => null y stats_reset=true. Nunca negativos.
+
+    Retorna (delta_dict, stats_reset).
+    damage: solo si round igual en ambos; si no, null.
+    """
     out = {}
-    for k in ("kills", "deaths", "assists", "damage"):
+    reset = False
+    # primero verificar si algún campo tiene reset
+    for k in ("kills", "deaths", "assists"):
         s = start.get(k)
         e = end.get(k)
         if s is None or e is None:
             out[k] = None
         else:
             try:
-                out[k] = int(e) - int(s)
+                if int(e) < int(s):
+                    out[k] = None
+                    reset = True
+                else:
+                    out[k] = int(e) - int(s)
             except Exception:
                 out[k] = None
-    return out
+    # damage: necesita round igual
+    s_damage = start.get("damage")
+    e_damage = end.get("damage")
+    s_round = start.get("round")
+    e_round = end.get("round")
+    # si modelo no tiene round field (ambos None y no definido), dejar damage null siempre
+    # Detectamos si MapInfo tiene round: si ambos son None por ausencia, igualmente null
+    # Para ser estrictos: si s_round is None o e_round is None -> no podemos verificar, entonces damage null
+    # Pero si el modelo no define round, extract siempre retornará None, entonces damage siempre null (correcto)
+    if s_damage is None or e_damage is None:
+        out["damage"] = None
+    else:
+        # verificar ronda
+        if s_round is None or e_round is None:
+            # sin ronda no podemos validar -> dejar null por seguridad (documentado)
+            # Pero si el modelo sí tiene ronda y solo falta en este snapshot, también null
+            out["damage"] = None
+        elif s_round != e_round:
+            out["damage"] = None
+        else:
+            try:
+                if int(e_damage) < int(s_damage):
+                    out["damage"] = None
+                    reset = True
+                else:
+                    out["damage"] = int(e_damage) - int(s_damage)
+            except Exception:
+                out["damage"] = None
+    return out, reset
 
 
 def median_and_pct_engage(log_path: Path) -> tuple[Any, Any, Any]:
@@ -134,26 +209,27 @@ def median_and_pct_engage(log_path: Path) -> tuple[Any, Any, Any]:
     return median_err, pct, median_lat
 
 
-# Columnas fijas para episodes.csv
+# Columnas fijas para episodes.csv (sin ambigüedad)
 EPISODE_CSV_COLUMNS = [
     "episode",
     "kills", "deaths", "assists", "damage",
     "shots", "bursts", "shots_per_kill",
     "time_PATROL", "time_ACQUIRE", "time_ENGAGE", "time_SEARCH", "time_RELOAD", "time_DEAD", "time_STUCK_MANEUVER",
     "episodes_PATROL", "episodes_ACQUIRE", "episodes_ENGAGE", "episodes_SEARCH", "episodes_RELOAD", "episodes_DEAD", "episodes_STUCK_MANEUVER",
-    "stuck", "stuck_time",
+    "stuck_total", "stuck_by_time", "stuck_by_motion", "stuck_maneuver_s",
     "acquire_timeouts",
     "paused", "paused_time",
     "dead_time",
     "fps",
     "median_err_x_engage", "pct_engage_under_15",
     "median_latency_e2e_ms",
+    "stats_reset",
 ]
 
 
 def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats: dict, gsi_end_stats: dict, log_path: Path) -> dict[str, Any]:
-    """Construye dict fila para episodes.csv."""
-    delta = delta_stats(gsi_start_stats, gsi_end_stats)
+    """Construye dict fila para episodes.csv. Incluye stats_reset."""
+    delta, stats_reset = delta_stats(gsi_start_stats, gsi_end_stats)
     kills = delta.get("kills")
     deaths = delta.get("deaths")
     assists = delta.get("assists")
@@ -202,8 +278,10 @@ def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats:
         "episodes_RELOAD": e_state("RELOAD"),
         "episodes_DEAD": e_state("DEAD"),
         "episodes_STUCK_MANEUVER": e_state("STUCK_MANEUVER"),
-        "stuck": run_result.get("stuck"),
-        "stuck_time": run_result.get("stuck"),  # alias, mismo contador como en runner
+        "stuck_total": run_result.get("stuck_total", run_result.get("stuck")),
+        "stuck_by_time": run_result.get("stuck_by_time", 0),
+        "stuck_by_motion": run_result.get("stuck_by_motion", 0),
+        "stuck_maneuver_s": round(float(run_result.get("stuck_maneuver_s", run_result.get("state_time", {}).get("STUCK_MANEUVER", 0.0) if isinstance(run_result.get("state_time"), dict) else 0.0)), 2),
         "acquire_timeouts": run_result.get("acquire_timeouts"),
         "paused": run_result.get("paused"),
         "paused_time": run_result.get("paused_time"),
@@ -212,37 +290,36 @@ def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats:
         "median_err_x_engage": median_err,
         "pct_engage_under_15": pct_under,
         "median_latency_e2e_ms": median_lat,
+        "stats_reset": stats_reset,
     }
     return row
 
 
 def summarize_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
-    """Para cada métrica numérica, calcula mean/std/min/max ignorando None."""
+    """Para cada métrica, n = no-null, media/std/min/max solo sobre esos. Si n=0 todo null."""
     if not rows:
         return {}
-    # todos los keys excepto episode
     keys = [c for c in EPISODE_CSV_COLUMNS if c != "episode"]
     stats = {}
     for k in keys:
         vals = []
         for r in rows:
             v = r.get(k)
-            if v is not None:
+            # stats_reset es bool, lo contamos como 0/1 para stats pero n igual
+            if v is not None and v != "":
                 try:
-                    # no contar strings
-                    fv = float(v)
-                    # excluir NaN
+                    fv = float(v) if not isinstance(v, bool) else float(int(v))
                     if math.isnan(fv):
                         continue
                     vals.append(fv)
                 except Exception:
                     continue
-        if not vals:
-            stats[k] = {"mean": None, "std": None, "min": None, "max": None, "count": 0, "n": len(rows)}
+        n = len(vals)
+        if n == 0:
+            stats[k] = {"mean": None, "std": None, "min": None, "max": None, "n": 0}
         else:
             mean = statistics.mean(vals)
-            # std: 0 si solo 1 valor
-            if len(vals) >= 2:
+            if n >= 2:
                 try:
                     std = statistics.stdev(vals)
                 except Exception:
@@ -254,7 +331,6 @@ def summarize_metrics(rows: list[dict[str, Any]]) -> dict[str, Any]:
                 "std": round(std, 3),
                 "min": round(min(vals), 3),
                 "max": round(max(vals), 3),
-                "count": len(vals),
-                "n": len(rows),
+                "n": n,
             }
     return stats

@@ -13,7 +13,7 @@ import yaml
 
 from cs2bot.config import AppConfig, PROJECT_ROOT, DEFAULT_CONFIG_PATH, load_config
 from cs2bot.safety import assert_safe_environment
-from cs2bot.experiment.metrics import extract_gsi_stats, compute_episode_metrics, summarize_metrics, EPISODE_CSV_COLUMNS
+from cs2bot.experiment.metrics import extract_gsi_stats, get_recent_snapshot, compute_episode_metrics, summarize_metrics, EPISODE_CSV_COLUMNS
 from cs2bot.experiment.report import build_report_md
 
 
@@ -132,12 +132,11 @@ def run_experiment(
             break
         ep_dir = exp_dir / f"episode_{ep:02d}"
         ep_dir.mkdir(parents=True, exist_ok=True)
-        # snapshot GSI start
+        # snapshot GSI start robusto (<3s, espera hasta 3s)
         try:
-            gs_start = gsi_server.latest() if gsi_server else None
-            start_stats = extract_gsi_stats(gs_start)
+            start_stats = get_recent_snapshot(gsi_server, max_age_s=3.0, wait_s=3.0)
         except Exception:
-            start_stats = {"kills": None, "deaths": None, "assists": None, "damage": None}
+            start_stats = {"kills": None, "deaths": None, "assists": None, "damage": None, "round": None, "received_at": None}
 
         # run episode
         # usar mismo capture/detector/controller (reutilizados)
@@ -169,12 +168,11 @@ def run_experiment(
             # si otro error, registrar fila vacía con error?
             run_result = {"shots": None, "bursts": None, "stuck": None, "stuck_time": None, "acquire_timeouts": None, "paused": None, "paused_time": None, "dead_time": None, "fps": None, "state_time": {}, "state_episodes": {}}
 
-        # snapshot end
+        # snapshot end robusto
         try:
-            gs_end = gsi_server.latest() if gsi_server else None
-            end_stats = extract_gsi_stats(gs_end)
+            end_stats = get_recent_snapshot(gsi_server, max_age_s=3.0, wait_s=3.0)
         except Exception:
-            end_stats = {"kills": None, "deaths": None, "assists": None, "damage": None}
+            end_stats = {"kills": None, "deaths": None, "assists": None, "damage": None, "round": None, "received_at": None}
 
         # compute metrics
         log_path = ep_dir / "log.jsonl"
