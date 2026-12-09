@@ -112,9 +112,15 @@ def test_a_pared_estatica_detecta_atasco_y_cuenta(tmp_path):
         if act.state == "STUCK_MANEUVER":
             found = True
             found_t = t[0]
-            # verificar que va hacia atrás y gira
+            # verificar secuencia nueva: primer frame retrocede (backward) sin giro aún
             assert act.backward is True
-            assert act.mouse_dx != 0
+            # mouse_dx puede ser 0 en fase retreat; validar que secuencia completa incluya giro posterior
+            # avanzar 0.4s para llegar a fase turn y verificar giro
+            t[0] += 0.5
+            act2 = policy.update(alive, [], [], None, frame_t=t[0], diff_history=[1.0], motion_score=1.0)
+            assert act2.state == "STUCK_MANEUVER"
+            assert act2.mouse_dx != 0, "fase turn debe tener mouse_dx"
+            assert getattr(act2, "is_large_turn", False) is True
             break
         # avanzar tiempo 0.1s
         t[0] += 0.1
@@ -229,9 +235,12 @@ def test_c_patrol_recto_forza_giro(tmp_path):
         act = policy.update(alive, [], [], None, frame_t=t[0], diff_history=[10.0], motion_score=10.0)
         if act.state == "STUCK_MANEUVER":
             found=True
-            # debe tener giro
-            assert act.mouse_dx != 0
+            # secuencia nueva: primer frame es retreat backward
             assert act.backward is True
+            t[0] += 0.5
+            act2 = policy.update(alive, [], [], None, frame_t=t[0], diff_history=[10.0], motion_score=10.0)
+            assert act2.state == "STUCK_MANEUVER"
+            assert act2.mouse_dx != 0
             break
         t[0]+=0.1
     assert found, "debe forzar giro por tiempo recto"

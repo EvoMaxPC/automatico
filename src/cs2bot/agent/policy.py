@@ -252,7 +252,7 @@ class Policy:
         if not agent_state.alive:
             # soltar todo
             self._transition(StateName.DEAD)
-            return Action(state=self.state.value, target_id=None)
+            return Action(state=self.state.value, target_id=None, fire_reason="no_target")
 
         # Si estaba DEAD y ahora vivo, volver a PATROL
         if self.state == StateName.DEAD and agent_state.alive:
@@ -261,7 +261,7 @@ class Policy:
         # RELOAD handling
         if self.state == StateName.RELOAD:
             if self.reload_until and now < self.reload_until:
-                return Action(reload=True, state=self.state.value)
+                return Action(reload=True, state=self.state.value, fire_reason="reloading")
             else:
                 self.reload_until = None
                 self._transition(StateName.PATROL)
@@ -273,7 +273,7 @@ class Policy:
             if not confirmed_tracks:
                 self._transition(StateName.RELOAD)
                 self.reload_until = now + 2.0
-                return Action(reload=True, state=self.state.value)
+                return Action(reload=True, state=self.state.value, fire_reason="reloading")
 
         # SEARCH timeout
         if self.state == StateName.SEARCH:
@@ -285,7 +285,7 @@ class Policy:
                 mouse_dx = self.search_dir * 100  # giro suave
                 # clamp
                 mouse_dx = max(-self.cfg.max_step_counts, min(self.cfg.max_step_counts, mouse_dx))
-                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None)
+                act_s = Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id if self.last_target else None, fire_reason="no_target")
                 self._last_action_forward = act_s.forward
                 self._last_action_mouse_dx = act_s.mouse_dx
                 return act_s
@@ -307,8 +307,27 @@ class Policy:
                 dx, dy = to_counts(err_x, err_y, self.cfg)
                 if dx != 0 or dy != 0:
                     self.last_move_t = frame_t
-            # fuego
-            can_fire = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
+            # fuego con diagnóstico fire_reason
+            can_fire_tolerance = should_fire(target.det, self.cfg.crosshair_xy, self.cfg.aim_height_frac, self.cfg.fire_tolerance_frac, self.cfg.fire_min_tolerance_px)
+            # determinar fire_reason base en policy (sin burst/no_fire, que lo ajusta runner)
+            fire_reason = None
+            if agent_state.ammo_clip is not None and agent_state.ammo_clip == 0:
+                fire_reason = "ammo_empty"
+                can_fire = False
+            elif agent_state.ammo_clip is None:
+                # no bloquear por desconocido: registrar ammo_unknown pero permitir disparo si tolerancia ok
+                if can_fire_tolerance:
+                    fire_reason = "ammo_unknown"
+                    can_fire = True
+                else:
+                    fire_reason = "out_of_tolerance"
+                    can_fire = False
+            elif not can_fire_tolerance:
+                fire_reason = "out_of_tolerance"
+                can_fire = False
+            else:
+                fire_reason = "fire"
+                can_fire = True
             # strafe en ENGAGE: si strafe_while_firing=False y está en tolerancia de disparo, no hacer strafe (counter-strafe para precisión)
             strafe_dir = 0
             allow_strafe = True
@@ -325,6 +344,7 @@ class Policy:
                 mouse_dx=dx,
                 mouse_dy=dy,
                 fire=can_fire,
+                fire_reason=fire_reason,
                 state=self.state.value,
                 target_id=target.id,
             )
@@ -350,14 +370,14 @@ class Policy:
                     # caer a lógica PATROL, no retornar ACQUIRE
                 else:
                     self.last_target = filtered_unconfirmed[0]
-                    act_a = Action(state=self.state.value, target_id=self.last_target.id)
+                    act_a = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
                     self._last_action_forward = act_a.forward
                     self._last_action_mouse_dx = act_a.mouse_dx
                     return act_a
             else:
                 self._transition(StateName.ACQUIRE)
                 self.last_target = filtered_unconfirmed[0]
-                act_b = Action(state=self.state.value, target_id=self.last_target.id)
+                act_b = Action(state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
                 self._last_action_forward = act_b.forward
                 self._last_action_mouse_dx = act_b.mouse_dx
                 return act_b
@@ -376,7 +396,7 @@ class Policy:
             self._transition(StateName.SEARCH)
             self.search_until = now + 1.5
             mouse_dx = self.search_dir * 80
-            return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id)
+            return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
 
         # Manejo de secuencia de destrabe independiente de FPS: si está activa, continuar
         if getattr(self, "_stuck_seq_active", False):
@@ -399,7 +419,7 @@ class Policy:
                     except Exception:
                         retreat_s = 0.4
                     if self._stuck_phase_start is not None and (now - self._stuck_phase_start) < retreat_s:
-                        act_ret = Action(backward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        act_ret = Action(backward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target")
                         self._last_action_forward = act_ret.forward
                         self._last_action_mouse_dx = act_ret.mouse_dx
                         return act_ret
@@ -409,7 +429,7 @@ class Policy:
                         self._stuck_phase_start = now
                         # retornar giro grande
                         turn_counts = getattr(self, "_stuck_turn_counts", 0)
-                        act_turn = Action(backward=False, mouse_dx=turn_counts, is_large_turn=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        act_turn = Action(backward=False, mouse_dx=turn_counts, is_large_turn=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target")
                         self._last_action_forward = act_turn.forward
                         self._last_action_mouse_dx = act_turn.mouse_dx
                         # registrar en historial para straight detection (giro grande no cuenta como recto)
@@ -428,7 +448,7 @@ class Policy:
                     except Exception:
                         adv_s = 0.4
                     # si advance es >0, retornar forward
-                    act_adv = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                    act_adv = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target")
                     self._last_action_forward = act_adv.forward
                     self._last_action_mouse_dx = act_adv.mouse_dx
                     return act_adv
@@ -438,7 +458,7 @@ class Policy:
                     except Exception:
                         adv_s = 0.4
                     if self._stuck_phase_start is not None and (now - self._stuck_phase_start) < adv_s:
-                        act_adv2 = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"))
+                        act_adv2 = Action(forward=True, state="STUCK_MANEUVER", stuck_reason=getattr(self, "_stuck_seq_reason", "motion"), fire_reason="no_target")
                         self._last_action_forward = act_adv2.forward
                         self._last_action_mouse_dx = act_adv2.mouse_dx
                         return act_adv2
@@ -497,11 +517,9 @@ class Policy:
                     self._patrol_straight_start = None
                     self._start_stuck_maneuver("motion")
                     # retornar primer fase (retreat) inmediatamente
-                    act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="motion")
+                    act_init = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="motion", fire_reason="no_target")
                     self._last_action_forward = act_init.forward
                     self._last_action_mouse_dx = act_init.mouse_dx
-                    # set phase tracking already started, pero para que siguiente frame sea retreat, ya lo tenemos
-                    # _start_stuck_maneuver ya puso phase retreat, así que retornamos retreat
                     return act_init
             else:
                 self._stuck_low_since = None
@@ -516,15 +534,13 @@ class Policy:
                 except Exception:
                     acc_deg = 1000.0  # si falla, asumir que sí hubo giro
                 is_straight = acc_deg < straight_max_deg
-                # si hubo giro grande reciente, se reflejará en acc_deg, no reiniciamos por cada mouse_dx pequeño
-                # solo reiniciar si no es recto (acumulado supera umbral)
                 if not is_straight:
                     self._patrol_straight_start = now
                 elif now - self._patrol_straight_start > max_straight:
                     self._patrol_straight_start = now
                     self._stuck_low_since = None
                     self._start_stuck_maneuver("time")
-                    act_init2 = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="time")
+                    act_init2 = Action(backward=True, state="STUCK_MANEUVER", stuck_reason="time", fire_reason="no_target")
                     self._last_action_forward = act_init2.forward
                     self._last_action_mouse_dx = act_init2.mouse_dx
                     return act_init2
@@ -535,7 +551,7 @@ class Policy:
         # PATROL default
         self._transition(StateName.PATROL) if self.state not in (StateName.PATROL, StateName.ENGAGE, StateName.SEARCH, StateName.ACQUIRE, StateName.RELOAD, StateName.DEAD) else None
         # mantener forward
-        act = Action(forward=True, state=self.state.value)
+        act = Action(forward=True, state=self.state.value, fire_reason="no_target")
         # turn cada intervalo
         if now - self.last_turn_t >= self.next_turn_interval:
             raw_yaw = self._rand_yaw()

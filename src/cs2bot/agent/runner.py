@@ -134,6 +134,7 @@ def run_agent_loop(
     max_patrol_stuck_racha = 0.0
     patrol_low_start: float | None = None
     metrics_state: dict = {}
+    fire_reason_counts: dict[str, int] = {}
     # save-dir manejo
     saved_engage = 0
     saved_patrol = 0
@@ -281,16 +282,63 @@ def run_agent_loop(
                 controller.mouse_move(action.mouse_dx, action.mouse_dy)
             except Exception:
                 pass
-        # fire
-        if action.fire and not no_fire:
-            if burst.can_fire(clock()):
+        # fire con diagnóstico fino
+        # no_fire flag externo (args) -> no disparar
+        if getattr(action, "fire", False) and no_fire:
+            try:
+                object.__setattr__(action, "fire_reason", "no_fire_flag")
+            except Exception:
+                pass
+            # liberar para que no dispare
+            try:
+                action.fire = False  # type: ignore
+            except Exception:
+                try:
+                    object.__setattr__(action, "fire", False)
+                except Exception:
+                    pass
+        if getattr(action, "fire", False):
+            # burst controller
+            can = burst.can_fire(clock())
+            if not can:
+                try:
+                    br = burst.block_reason(clock()) if hasattr(burst, "block_reason") else None
+                except Exception:
+                    br = None
+                if br == "burst_pause":
+                    try:
+                        object.__setattr__(action, "fire_reason", "burst_pause")
+                    except Exception:
+                        pass
+                else:
+                    try:
+                        object.__setattr__(action, "fire_reason", "shot_interval")
+                    except Exception:
+                        pass
+                try:
+                    object.__setattr__(action, "fire", False)
+                except Exception:
+                    pass
+            else:
+                # asegurar fire_reason = fire
+                try:
+                    object.__setattr__(action, "fire_reason", "fire")
+                except Exception:
+                    pass
                 try:
                     controller.click("left", 0.05)
                     burst.notify_shot(clock())
                     shots += 1
-                    # contar ráfagas? cada vez que se llena burst_max se considera ráfaga
                     if burst.shots_in_burst == 0 and burst.burst_pause_until is not None:
                         bursts += 1
+                except Exception:
+                    pass
+        else:
+            # no fire: asegurar fire_reason no vacío para diagnóstico; si policy no seteó, inferir
+            if getattr(action, "fire_reason", None) is None:
+                # puede ser reloading etc ya seteado, sino no_target por defecto
+                try:
+                    object.__setattr__(action, "fire_reason", "no_target")
                 except Exception:
                     pass
 
@@ -530,6 +578,20 @@ def run_agent_loop(
             best_det_w = best_det.width if best_det else None
             best_det_h = best_det.height if best_det else None
 
+            # fire_reason para diagnóstico
+            fire_reason_log = getattr(action, "fire_reason", None)
+            if fire_reason_log is None:
+                # fallback: si no seteado, inferir
+                if getattr(action, "fire", False):
+                    fire_reason_log = "fire"
+                else:
+                    fire_reason_log = "no_target"
+            weapon_log = getattr(agent_state, "weapon", None) or getattr(agent_state, "weapon_name", None)
+            # contar por motivo
+            try:
+                fire_reason_counts[fire_reason_log] = fire_reason_counts.get(fire_reason_log, 0) + 1
+            except Exception:
+                pass
             log_entry = {
                 "t": round(now - start_t, 3),
                 "state": action.state,
@@ -554,10 +616,12 @@ def run_agent_loop(
                     "fire": action.fire,
                     "reload": action.reload,
                 },
+                "fire_reason": fire_reason_log,
                 "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
                 "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
                 "alive": agent_state.alive,
                 "ammo_clip": agent_state.ammo_clip,
+                "weapon": weapon_log,
             }
             try:
                 log_file.write(json.dumps(log_entry) + "\n")
@@ -686,6 +750,25 @@ def run_agent_loop(
         lines.append(f"max_racha_PATROL_forward_motion_bajo_umbral_s: {max_patrol_stuck_racha:.2f}")
     except Exception:
         pass
+    # diagnóstico fuego: conteo por fire_reason
+    try:
+        # asegurar todas las claves esperadas en el resumen aunque 0
+        all_reasons = ["fire","out_of_tolerance","ammo_empty","ammo_unknown","shot_interval","burst_pause","reloading","no_target","no_fire_flag"]
+        parts = []
+        for r in all_reasons:
+            c = fire_reason_counts.get(r, 0)
+            parts.append(f"{r}={c}")
+        # incluir también otras razones inesperadas
+        for k, v in fire_reason_counts.items():
+            if k not in all_reasons:
+                parts.append(f"{k}={v}")
+        lines.append("fire_reason_counts: " + ", ".join(parts))
+        # también log detallado individual
+        for r in all_reasons:
+            if fire_reason_counts.get(r, 0) > 0 or r in ("fire","out_of_tolerance"):
+                lines.append(f"  fire_reason {r}: {fire_reason_counts.get(r,0)}")
+    except Exception:
+        pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
     lines.append(f"Tiempo en DEAD: {dead_time:.1f}s")
     lines.append(f"Frames guardados ENGAGE: {saved_engage}/40 PATROL: {saved_patrol}/10")
@@ -716,4 +799,5 @@ def run_agent_loop(
         "dead_time": dead_time,
         "max_patrol_stuck_racha": max_patrol_stuck_racha,
         "e2e_times": e2e_times,
+        "fire_reason_counts": fire_reason_counts,
     }

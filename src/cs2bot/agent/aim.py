@@ -144,6 +144,18 @@ class BurstController:
             return False
         return True
 
+    def block_reason(self, now: float | None = None) -> str | None:
+        """Retorna motivo por el que no puede disparar, o None si puede."""
+        if now is None:
+            now = self.clock()
+        if self.burst_pause_until is not None and now < self.burst_pause_until:
+            return "burst_pause"
+        if self.last_shot_t is not None:
+            elapsed_ms = (now - self.last_shot_t) * 1000.0
+            if elapsed_ms < self.shot_interval_ms:
+                return "shot_interval"
+        return None
+
     def notify_shot(self, now: float | None = None) -> None:
         """Registrar que se disparó."""
         if now is None:
