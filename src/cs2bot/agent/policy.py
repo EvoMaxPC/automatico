@@ -255,6 +255,12 @@ class Policy:
 
     def _transition(self, new_state: StateName):
         if new_state != self.state:
+            # soltar crouch si cambiamos fuera de ENGAGE
+            try:
+                if new_state != StateName.ENGAGE and self._crouching:
+                    self._crouching = False
+            except Exception:
+                pass
             self.state = new_state
             self.state_enter_t = self.clock()
             if new_state == StateName.SEARCH:
@@ -306,9 +312,21 @@ class Policy:
         # usamos _last_action_mouse_dx guardado del frame anterior
         had_recent_turn = abs(getattr(self, "_last_action_mouse_dx", 0)) > 5
 
+        # soltar crouch si ya no estamos en ENGAGE o no hay blanco (asegura siempre)
+        try:
+            if self._crouching:
+                # si no estamos en ENGAGE o no hay target, soltar
+                if self.state != StateName.ENGAGE or target is None:
+                    self._crouching = False
+        except Exception:
+            pass
         # DEAD
         if not agent_state.alive:
             # soltar todo
+            try:
+                self._crouching = False
+            except Exception:
+                pass
             self._transition(StateName.DEAD)
             return Action(state=self.state.value, target_id=None, fire_reason="no_target")
 
@@ -710,6 +728,11 @@ class Policy:
 
         # Si veníamos de ENGAGE y perdimos target -> SEARCH
         if self.state == StateName.ENGAGE and target is None and self.last_target is not None:
+            # soltar crouch al salir de ENGAGE
+            try:
+                self._crouching = False
+            except Exception:
+                pass
             # determinar lado por último error
             from cs2bot.agent.aim import aim_point
 
@@ -722,7 +745,7 @@ class Policy:
             self._transition(StateName.SEARCH)
             self.search_until = now + 1.5
             mouse_dx = self.search_dir * 80
-            return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id, fire_reason="no_target")
+            return Action(mouse_dx=mouse_dx, state=self.state.value, target_id=self.last_target.id, fire_reason="no_target", crouch=False)
 
         # Manejo de secuencia de destrabe independiente de FPS: si está activa, continuar
         if getattr(self, "_stuck_seq_active", False):
