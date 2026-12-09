@@ -278,7 +278,7 @@ def run(
     except Exception:
         resolved = device
     try:
-        backend = UltralyticsBackend(weights=str(weights), conf=conf or cfg.agent.conf_acquire, device=resolved)
+        backend = UltralyticsBackend(weights=str(weights), conf=conf or cfg.agent.conf_acquire, device=resolved, imgsz=cfg.agent.imgsz)
         detector = Detector(backend)
     except Exception as exc:
         typer.secho(f"Error detector: {exc}", fg=typer.colors.RED, err=True)
@@ -458,7 +458,7 @@ def experiment(
     except Exception:
         resolved = device
     try:
-        backend = UltralyticsBackend(weights=str(weights), conf=cfg.agent.conf_acquire, device=resolved)
+        backend = UltralyticsBackend(weights=str(weights), conf=cfg.agent.conf_acquire, device=resolved, imgsz=cfg.agent.imgsz)
         detector = Detector(backend)
     except Exception as exc:
         typer.secho(f"Error detector: {exc}", fg=typer.colors.RED, err=True)
@@ -2155,6 +2155,31 @@ def detector_train(
         raise typer.Exit(code=1) from exc
 
 
+
+
+@app.command("export-openvino")
+def export_openvino(
+    weights: Path = typer.Option(Path("models/v1.pt"), "--weights", help="Ruta a modelo YOLO."),
+    imgsz: int = typer.Option(480, "--imgsz", min=32, help="Tamaño de imagen para export."),
+) -> None:
+    """Exporta modelo a OpenVINO (format=openvino) en models/."""
+    if not Path(weights).exists():
+        typer.secho(f"No existe weights: {weights}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    try:
+        from cs2bot.vision.export import export_openvino as _exp
+        out = _exp(weights, imgsz=imgsz)
+        typer.echo(f"Exportado a: {out}")
+    except ImportError as exc:
+        typer.secho(str(exc), fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    except Exception as exc:
+        msg=str(exc).lower()
+        if "openvino" in msg:
+            typer.secho("Falta openvino para exportar. Instalá con: pip install openvino", fg=typer.colors.RED, err=True)
+        else:
+            typer.secho(f"Error exportando: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
 @app.command("detector-eval")
 def detector_eval(
     weights: Path = typer.Option(..., "--weights", help="Ruta a best.pt."),
@@ -2268,7 +2293,7 @@ def detector_predict(
         raise typer.Exit(code=1) from exc
 
     try:
-        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved)
+        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved, imgsz=cfg.agent.imgsz)
         detector = Detector(backend)
     except Exception as exc:
         typer.secho(f"Error al cargar modelo: {exc}", fg=typer.colors.RED, err=True)
@@ -2364,7 +2389,7 @@ def detector_bench(
         raise typer.Exit(code=1) from exc
 
     try:
-        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved)
+        backend = UltralyticsBackend(weights=str(weights), conf=conf, device=resolved, imgsz=cfg.agent.imgsz)
         detector = Detector(backend)
     except Exception as exc:
         typer.secho(f"Error al cargar modelo: {exc}", fg=typer.colors.RED, err=True)

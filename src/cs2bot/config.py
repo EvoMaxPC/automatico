@@ -175,6 +175,38 @@ class AgentConfig(BaseModel):
     aim_settle_ms: int = Field(default=80, ge=0, le=500, description="Espera tras emitir movimiento de cámara antes de recalcular puntería; requiere frame capturado después de movimiento + este ms")
     stuck_window_frac: float = Field(default=0.8, ge=0.0, le=1.0, description="Fracción de frames en ventana stuck_time_s con motion bajo umbral para declarar atasco (ventana)")
     stuck_max_retries: int = Field(default=2, ge=0, le=5, description="Máx reintentos de giro si escena post-destrabe sigue igual (pared)")
+    # BLOQUE 1 rendimiento
+    imgsz: int = Field(default=640, ge=32, le=1280, description="Tamaño de inferencia imgsz pasado a ultralytics")
+    # BLOQUE 2 combate
+    lead_enabled: bool = Field(default=True, description="Predicción de movimiento con lead")
+    lead_max_px: int = Field(default=80, ge=0, le=500, description="Tope de lead en píxeles")
+    far_box_w_px: int = Field(default=28, ge=1, le=500, description="Ancho caja chica = lejos")
+    far_tolerance_boost_px: int = Field(default=4, ge=0, le=20, description="Boost tolerancia para caja chica")
+    crouch_far_enabled: bool = Field(default=False, description="Agacharse para disparar lejos")
+    reload_below_frac: float = Field(default=0.25, ge=0.0, le=1.0, description="Recarga proactiva si ammo <= frac * mag_size")
+    switch_target_px: int = Field(default=40, ge=0, le=500, description="Distancia al crosshair para preferir caja más grande")
+    target_hold_s: float = Field(default=0.6, ge=0.0, le=5.0, description="Histéresis entre blancos")
+    # BLOQUE 3 reacción
+    react_enabled: bool = Field(default=True, description="REACT por daño")
+    react_max_s: float = Field(default=2.0, ge=0.5, le=10.0)
+    react_cooldown_s: float = Field(default=3.0, ge=0.0, le=20.0)
+    search_sweep_deg: int = Field(default=60, ge=10, le=180, description="Barrido SEARCH ±60°")
+    search_max_s: float = Field(default=2.5, ge=0.5, le=10.0)
+    look_around_enabled: bool = Field(default=True)
+    look_around_every_s: float = Field(default=6.0, ge=1.0, le=30.0)
+    look_around_sweep_deg: int = Field(default=40, ge=10, le=90)
+    # BLOQUE 4 diagnóstico umbrales
+    diag_camera_no_response_frac: float = Field(default=0.3, ge=0.0, le=1.0)
+    diag_frame_repeated_frac: float = Field(default=0.2, ge=0.0, le=1.0)
+    diag_frame_age_ms: float = Field(default=250.0, ge=0.0, le=1000.0)
+    diag_fps_e2e_min: float = Field(default=8.0, ge=0.0, le=100.0)
+    diag_acquire_frac: float = Field(default=0.25, ge=0.0, le=1.0)
+    diag_patrol_long_s: float = Field(default=10.0, ge=1.0, le=60.0)
+    diag_min_turn_deg: float = Field(default=60.0, ge=0.0, le=180.0)
+    # BLOQUE 6 save-raw
+    save_raw_enabled: bool = Field(default=True, description="Permitir save-raw")
+    save_raw_interval_s: float = Field(default=0.7, ge=0.1, le=5.0)
+    save_raw_max: int = Field(default=400, ge=1, le=5000)
     patrol: PatrolConfig = Field(default_factory=PatrolConfig)
     # Calibración
     calibration_region: list[float] = Field(

@@ -886,6 +886,25 @@ def run_agent_loop(
     except Exception:
         pass
     try:
+        fps_cap = float(getattr(cap_thread, 'fps', 0.0) or 0.0)
+        lines.append(f"FPS captura: {fps_cap:.1f}")
+    except Exception:
+        pass
+    try:
+        fps_inf = float(getattr(detector, 'fps', 0.0) or 0.0)
+        lines.append(f"FPS inferencia: {fps_inf:.1f}")
+    except Exception:
+        pass
+    try:
+        lines.append(f"FPS e2e: {fps_e2e:.1f}")
+    except Exception:
+        pass
+    try:
+        med_inf = float(getattr(detector, 'avg_latency_ms', 0.0) or 0.0)
+        lines.append(f"latencia_inferencia_ms_mediana: {med_inf:.1f}")
+    except Exception:
+        pass
+    try:
         # stuck_retries desde policy
         retries = int(getattr(policy, "stuck_retries", 0))
         lines.append(f"stuck_retries: {retries}")

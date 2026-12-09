@@ -6,6 +6,8 @@ import threading
 import time
 from typing import Any
 
+from cs2bot.capture.fps import FPSMeter
+
 
 class CaptureThread:
     """Captura en hilo que guarda solo el último frame con timestamp."""
@@ -18,6 +20,7 @@ class CaptureThread:
         self._thread: threading.Thread | None = None
         self._stop_event = threading.Event()
         self._frame_id = 0
+        self._fps_meter = FPSMeter(window=60, clock=clock)
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -40,6 +43,10 @@ class CaptureThread:
                 with self._lock:
                     self._latest = (frame, t)
                     self._frame_id += 1
+                try:
+                    self._fps_meter.tick()
+                except Exception:
+                    pass
             except Exception:
                 # en caso de error de captura, dormir un poco
                 time.sleep(0.05)
@@ -47,6 +54,13 @@ class CaptureThread:
             # no limiter, dejar que el hilo vaya a máxima velocidad; el cuello es inferencia
             # pequeña pausa para no saturar CPU
             time.sleep(0.005)
+
+    @property
+    def fps(self) -> float:
+        try:
+            return self._fps_meter.fps
+        except Exception:
+            return 0.0
 
     def get_latest(self) -> tuple[Any, float, int] | None:
         """Retorna (frame, timestamp, frame_id) o None si no hay."""

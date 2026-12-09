@@ -89,6 +89,33 @@ agent:
   aim_settle_ms: 80
   stuck_window_frac: 0.8
   stuck_max_retries: 2
+  imgsz: 640
+  lead_enabled: true
+  lead_max_px: 80
+  far_box_w_px: 28
+  far_tolerance_boost_px: 4
+  crouch_far_enabled: false
+  reload_below_frac: 0.25
+  switch_target_px: 40
+  target_hold_s: 0.6
+  react_enabled: true
+  react_max_s: 2.0
+  react_cooldown_s: 3.0
+  search_sweep_deg: 60
+  search_max_s: 2.5
+  look_around_enabled: true
+  look_around_every_s: 6.0
+  look_around_sweep_deg: 40
+  diag_camera_no_response_frac: 0.3
+  diag_frame_repeated_frac: 0.2
+  diag_frame_age_ms: 250.0
+  diag_fps_e2e_min: 8.0
+  diag_acquire_frac: 0.25
+  diag_patrol_long_s: 10.0
+  diag_min_turn_deg: 60.0
+  save_raw_enabled: true
+  save_raw_interval_s: 0.7
+  save_raw_max: 400
   patrol:
     yaw_sweep_counts: 300
     turn_interval_s: [3.0, 6.0]

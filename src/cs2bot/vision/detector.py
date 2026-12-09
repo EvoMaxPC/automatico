@@ -250,19 +250,30 @@ class UltralyticsBackend:
     def _load(self):
         if self._model is not None:
             return self._model
-        from ultralytics import YOLO  # type: ignore
-
-        self._model = YOLO(self.weights)
+        try:
+            from ultralytics import YOLO  # type: ignore
+        except ImportError as exc:
+            raise ImportError('Falta el extra de visión. Instalá con: pip install -e ".[vision]"') from exc
+        try:
+            self._model = YOLO(self.weights)
+        except Exception as exc:
+            if "openvino" in str(exc).lower():
+                raise ImportError("Falta openvino para inferencia. Instalá con: pip install openvino") from exc
+            raise
         self._resolved_device = self._resolve_device()
         return self._model
 
     def predict(self, frame_bgr: NDArray[np.uint8]) -> list[Detection]:
         model = self._load()
         device = self._resolved_device or self._resolve_device()
-        # Ultralytics espera device como "0" o "cpu"
-        results = model.predict(
-            frame_bgr, verbose=False, conf=self.conf, iou=self.iou, imgsz=self.imgsz, device=device
-        )
+        try:
+            results = model.predict(
+                frame_bgr, verbose=False, conf=self.conf, iou=self.iou, imgsz=self.imgsz, device=device
+            )
+        except Exception as exc:
+            if "openvino" in str(exc).lower():
+                raise ImportError("Falta openvino para inferencia. Instalá con: pip install openvino") from exc
+            raise
         names = getattr(model, "names", None)
         if names is None:
             for r in results or []:
