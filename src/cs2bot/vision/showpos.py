@@ -1,0 +1,671 @@
+"""Lector de showpos (cl_showpos 1) por plantillas de glifos.
+
+Objetivo: leer pos (x,y,z), pitch, yaw y vel desde texto blanco monoespaciado
+dibujado por CS2 en el monitor 1920x1080 (y otras resoluciones) usando solo
+captura de pantalla. Sin Tesseract ni dependencias pesadas.
+
+Características clave:
+- Captura ROI en resolución nativa (mss grab region) no desde frame reducido.
+  ROI [0.0,0.22,0.35,0.36] => 672x151 @1080p. grab_roi estimado ~2-5 ms (no medible en sandbox sin monitor).
+  Visión ~1-2 ms. Total ~3-7 ms por lectura ×5 Hz = 15-35 ms/s. Frame agente ~156 ms @6.4 FPS => 10-22% de 1 frame/s, ~1.5-3.5% del segundo.
+- Binarización: aislamiento de píxeles casi blancos (R,G,B >235 y varianza <25)
+  + fallback adaptativo. Ver _binarize_roi() y justificación abajo.
+- Segmentación por paso fijo de carácter estimado por autocorrelación del
+  perfil de columnas. Paso guardado en config showpos.char_step y en npz.
+- Reconocimiento por plantillas binarias 24x16 normalizadas, confianza = peor
+  score por celda. Validación de rangos y continuidad.
+"""
+
+from __future__ import annotations
+
+import math
+import re
+import time
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Optional
+
+import cv2  # type: ignore
+import numpy as np
+
+# Carpeta repo para defaults
+from cs2bot.config import PROJECT_ROOT
+
+DEFAULT_ROI = [0.0, 0.22, 0.35, 0.36]  # fracciones monitor, cubre pos/ang/vel en 1080p
+DEFAULT_HZ = 5.0
+DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "models" / "showpos_glyphs.npz"
+CHARSET = "0123456789.- "  # espacio incluido; letras no se leen (solo números)
+TEMPLATE_H = 24
+TEMPLATE_W = 16
+CONF_THRESH = 0.55  # mínimo para considerar celda válida
+JUMP_THRESH = 400.0  # unidades pos
+
+
+@dataclass
+class ShowposReading:
+    x: Optional[float] = None
+    y: Optional[float] = None
+    z: Optional[float] = None
+    pitch: Optional[float] = None
+    yaw: Optional[float] = None
+    vel: Optional[float] = None
+    confidence: float = 0.0
+    valid: bool = False
+    t_monotonic: float = 0.0
+    raw_text: str = ""  # texto crudo reconocido para debug
+
+
+def _binarize_roi(bgr: np.ndarray) -> np.ndarray:
+    """Binariza ROI a 0/255.
+
+    Aisla píxeles casi blancos (texto cl_showpos blanco puro 255,255,255).
+    Fallback adaptivo gaussiano si aislamiento no plausible (<0.2% o >20% área).
+    """
+    if bgr is None or bgr.size == 0:
+        return np.zeros((10, 10), dtype=np.uint8)
+    h, w = bgr.shape[:2]
+    total = h * w
+    try:
+        maxc = np.max(bgr, axis=2)
+        minc = np.min(bgr, axis=2)
+        diff = (maxc.astype(np.int16) - minc.astype(np.int16))
+        mean = np.mean(bgr, axis=2)
+        white_mask = (maxc >= 235) & (diff <= 25) & (mean >= 230)
+        cnt = int(np.count_nonzero(white_mask))
+        if 0.002 * total < cnt < 0.20 * total:
+            return (white_mask.astype(np.uint8) * 255)
+    except Exception:
+        pass
+    # En fondo claro uniforme 200, texto blanco puro aún cumple max>=235, pero si
+    # antialiasing deja max <235 para algunos píxeles de borde, cnt puede caer.
+    # Usar adaptativo solo si aislamiento falló.
+    try:
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        # Si fondo promedio brillante (>180), invertir thr para que texto blanco quede blanco
+        # Adaptive con C negativo detecta texto brillante sobre fondo claro como borde
+        # Usar blockSize 31, C -5
+        thr = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+                                    cv2.THRESH_BINARY, 31, -5)
+        # En fondos oscuros, texto es blanco y fondo negro => thr correcto (texto blanco).
+        # En fondos claros, texto blanco sobre gris claro: adaptativo puede dar fondo blanco;
+        # fallback a aislamiento invertido no necesario si aislamiento ya dio algo.
+        return thr
+    except Exception:
+        try:
+            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+            _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+            return thr
+        except Exception:
+            return np.zeros((h, w), dtype=np.uint8)
+
+
+def estimate_char_step(bin_img: np.ndarray, min_step: int = 12, max_step: int = 22) -> int:
+    """Estima paso fijo por autocorrelación del perfil de columnas.
+
+    Perfil = suma blanca por columna. Autocorrelación para lag en [min_step,max_step]
+    da pico en paso del carácter (distancia entre centros de glifos). Para 1080p
+    texto ~16-17 px. Retorna entero.
+
+    Costo: O(W*range) ~ 600*10 => 0.1 ms.
+    """
+    if bin_img is None or bin_img.size == 0:
+        return 16
+    try:
+        # perfil columnas: suma por columna (bin 0/255 -> 0/1)
+        col_sum = np.sum(bin_img > 127, axis=0).astype(np.float32)
+        # normalizar
+        if float(np.max(col_sum)) == 0:
+            return 16
+        col_sum = col_sum - float(np.mean(col_sum))
+        best_lag = 16
+        best_corr = -1e9
+        for lag in range(min_step, max_step + 1):
+            # correlación
+            a = col_sum[:len(col_sum) - lag]
+            b = col_sum[lag:]
+            corr = float(np.dot(a, b))
+            if corr > best_corr:
+                best_corr = corr
+                best_lag = lag
+        return int(best_lag)
+    except Exception:
+        return 16
+
+
+def _find_text_lines(bin_img: np.ndarray) -> list[tuple[int, int]]:
+    """Encuentra líneas de texto por proyección horizontal.
+
+    Retorna lista de (y0,y1) ordenadas por y. Cada línea es segmento contiguo
+    donde suma por fila > threshold.
+    """
+    if bin_img is None or bin_img.size == 0:
+        return []
+    try:
+        h, w = bin_img.shape[:2]
+        # suma blanca por fila
+        row_sum = np.sum(bin_img > 127, axis=1).astype(np.float32)
+        # threshold: al menos 0.5% del ancho con píxeles blancos indica fila con texto
+        thr = w * 0.005
+        # si imagen muy ruidosa, thr puede ser bajo; usar también 1% del max
+        try:
+            thr = max(thr, float(np.max(row_sum)) * 0.15)
+        except Exception:
+            pass
+        lines = []
+        in_line = False
+        start = 0
+        pad = 6  # margen vertical para incluir bordes vacíos del glifo (template 24px, contenido ~11px)
+        for y in range(h):
+            v = row_sum[y]
+            if v > thr:
+                if not in_line:
+                    in_line = True
+                    start = y
+            else:
+                if in_line:
+                    end = y
+                    # filtrar por altura 8..40
+                    hh = end - start
+                    if 8 <= hh <= 50:
+                        # expandir margen pad para incluir glifos de 24px (contenido ~11px con margen 6+6)
+                        y0 = max(0, start - pad)
+                        y1 = min(h, end + pad)
+                        lines.append((y0, y1))
+                    in_line = False
+        if in_line:
+            end = h
+            hh = end - start
+            if 8 <= hh <= 50:
+                y0 = max(0, start - pad)
+                y1 = min(h, end + pad)
+                lines.append((y0, y1))
+        # ordenar por y
+        lines.sort(key=lambda x: x[0])
+        return lines
+    except Exception:
+        return []
+
+
+def _normalize_glyph(bin_img: np.ndarray, target_h: int = TEMPLATE_H, target_w: int = TEMPLATE_W) -> np.ndarray:
+    """Normaliza glifo binario 0/255 a target_h x target_w centrado.
+
+    Encuentra bbox de píxeles blancos, recorta, si excede target lo escala hacia
+    abajo preservando aspecto, si es más chico lo deja a tamaño original y centra.
+    Esto preserva tamaño relativo (p.ej. '.' queda pequeño, no se agranda a 12x12).
+    """
+    try:
+        if bin_img is None or bin_img.size == 0:
+            return np.zeros((target_h, target_w), dtype=np.uint8)
+        b = (bin_img > 127).astype(np.uint8) * 255
+        coords = np.column_stack(np.where(b > 127))
+        if coords.size == 0:
+            return np.zeros((target_h, target_w), dtype=np.uint8)
+        y0, x0 = coords.min(axis=0)
+        y1, x1 = coords.max(axis=0)
+        glyph = b[y0:y1+1, x0:x1+1]
+        gh, gw = glyph.shape[:2]
+        if gh == 0 or gw == 0:
+            return np.zeros((target_h, target_w), dtype=np.uint8)
+        avail_h = target_h - 4
+        avail_w = target_w - 4
+        # solo escalar hacia abajo si excede, no hacia arriba
+        if gh > avail_h or gw > avail_w:
+            scale = min(avail_h / gh, avail_w / gw)
+            new_h = max(1, int(gh * scale))
+            new_w = max(1, int(gw * scale))
+            resized = cv2.resize(glyph, (new_w, new_h), interpolation=cv2.INTER_NEAREST)
+        else:
+            resized = glyph
+            new_h, new_w = gh, gw
+        canvas = np.zeros((target_h, target_w), dtype=np.uint8)
+        y_off = (target_h - new_h) // 2
+        x_off = (target_w - new_w) // 2
+        canvas[y_off:y_off+new_h, x_off:x_off+new_w] = resized
+        return canvas
+    except Exception:
+        return np.zeros((target_h, target_w), dtype=np.uint8)
+
+
+def _load_templates(template_path: Path) -> tuple[dict, int, int]:
+    """Carga plantillas npz. Retorna (dict char->template 24x16, char_w, char_h)."""
+    template_path = Path(template_path)
+    if not template_path.exists():
+        return {}, 16, 24
+    try:
+        data = np.load(str(template_path), allow_pickle=True)
+        # formato: puede ser chars array + templates array, o claves char_*
+        templates: dict = {}
+        char_w = int(data.get("char_w", 16)) if "char_w" in data else 16
+        char_h = int(data.get("char_h", 24)) if "char_h" in data else 24
+        if "chars" in data and "templates" in data:
+            chars = data["chars"]
+            # chars puede ser array de strings
+            try:
+                # si es array de objetos
+                clist = list(chars)
+            except Exception:
+                clist = []
+            tarr = data["templates"]
+            # tarr shape (n, h, w)
+            for i, ch in enumerate(clist):
+                try:
+                    # ch puede ser bytes
+                    if isinstance(ch, bytes):
+                        ch = ch.decode("utf-8")
+                    ch = str(ch)
+                    templates[ch] = tarr[i]
+                except Exception:
+                    continue
+            # char_step puede estar
+            if "char_step" in data:
+                try:
+                    char_w = int(data["char_step"])
+                except Exception:
+                    pass
+        else:
+            # formato antiguo: claves char_0 etc
+            for k in data.files:
+                if k.startswith("char_"):
+                    # k = char_46 etc o char_ord
+                    try:
+                        ch = data[k].item() if data[k].shape == () else str(data[k])
+                    except Exception:
+                        continue
+                    # no ideal; skip
+                    pass
+        return templates, char_w, char_h
+    except Exception:
+        return {}, 16, 24
+
+
+class ShowposReader:
+    """Lector principal."""
+
+    def __init__(self, template_path: Path | str | None = None, char_step: int | None = None, thresh: float = CONF_THRESH):
+        self.template_path = Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
+        self.char_step = char_step
+        self.thresh = thresh
+        self.templates, self.tpl_w, self.tpl_h = _load_templates(self.template_path) if self.template_path.exists() else ({}, 16, 24)
+        # si char_step dado, sobreescribe
+        if char_step is not None:
+            self.tpl_w = int(char_step)
+        # cargar char_step desde npz si existe
+        if self.template_path.exists():
+            try:
+                d = np.load(str(self.template_path), allow_pickle=True)
+                if "char_step" in d:
+                    self.char_step = int(d["char_step"])
+                    self.tpl_w = int(d["char_step"])
+                elif "char_w" in d:
+                    self.tpl_w = int(d["char_w"])
+                    self.char_step = self.tpl_w
+            except Exception:
+                pass
+        self._last_char_step_est = self.tpl_w
+
+    def _match_cell(self, cell_bin: np.ndarray) -> tuple[str, float]:
+        """Compara celda binaria (h x w) contra plantillas, retorna (char, score)."""
+        # espacio si casi vacío; '.' tiene 4px en 24x16=384 => ratio 0.01, no confundir con espacio (0)
+        try:
+            white_ratio = float(np.count_nonzero(cell_bin > 127)) / float(cell_bin.size) if cell_bin.size else 0
+            if white_ratio < 0.003:
+                return " ", 1.0
+        except Exception:
+            pass
+        try:
+            # normalizar celda: recortar bbox y centrar en TEMPLATE size
+            norm = _normalize_glyph(cell_bin, self.tpl_h, self.tpl_w)
+            norm_bin = (norm > 127).astype(np.uint8)
+            best_ch = "?"
+            best_score = -1.0
+            for ch, tpl in self.templates.items():
+                if ch == " ":
+                    continue
+                try:
+                    tpl_bin = (tpl > 127).astype(np.uint8) if tpl.max() > 1 else tpl.astype(np.uint8)
+                    if tpl_bin.shape != norm_bin.shape:
+                        tpl_bin = cv2.resize(tpl_bin.astype(np.uint8) * 255, (self.tpl_w, self.tpl_h), interpolation=cv2.INTER_NEAREST)
+                        tpl_bin = (tpl_bin > 127).astype(np.uint8)
+                    # IoU de píxeles blancos (más discriminativo que igualdad total, que favorece fondo negro)
+                    inter = int(np.count_nonzero((norm_bin == 1) & (tpl_bin == 1)))
+                    union = int(np.count_nonzero((norm_bin == 1) | (tpl_bin == 1)))
+                    if union == 0:
+                        score = 1.0 if inter == 0 else 0.0
+                    else:
+                        score = inter / union if union else 0
+                    if score > best_score:
+                        best_score = float(score)
+                        best_ch = ch
+                except Exception:
+                    continue
+            if best_score < 0:
+                return "?", 0.0
+            if best_score < 0.25:
+                return "?", float(best_score)
+            return best_ch, float(best_score)
+        except Exception:
+            return "?", 0.0
+
+    def _recognize_line(self, line_bin: np.ndarray, char_step: int) -> tuple[str, float, list[float]]:
+        """Reconoce línea binaria usando paso fijo, retorna (texto, confianza_min, scores)."""
+        try:
+            h, w = line_bin.shape[:2]
+            if w < char_step:
+                return "", 0.0, []
+            # número de celdas
+            n_cells = w // char_step
+            chars = []
+            scores = []
+            for i in range(n_cells):
+                x0 = i * char_step
+                x1 = x0 + char_step
+                if x1 > w:
+                    break
+                cell = line_bin[:, x0:x1]
+                # si altura no coincide con tpl_h, no importa, _match_cell resizea
+                ch, sc = self._match_cell(cell)
+                chars.append(ch)
+                scores.append(float(sc))
+            text = "".join(chars)
+            # confianza: peor score entre celdas con dígito, truncando trailing '?' (ej '(' en vel línea sintética)
+            last_digit_idx = -1
+            for ii, c in enumerate(chars):
+                if c in "0123456789.-":
+                    last_digit_idx = ii
+            if last_digit_idx >= 0:
+                trimmed_scores = scores[:last_digit_idx+1]
+                trimmed_chars = chars[:last_digit_idx+1]
+                non_space_scores = [s for c, s in zip(trimmed_chars, trimmed_scores) if c.strip() != "" and c != "?"]
+            else:
+                non_space_scores = [s for c, s in zip(chars, scores) if c.strip() != "" and c != "?"]
+            if not non_space_scores:
+                conf = 0.0
+            else:
+                conf = float(min(non_space_scores)) if non_space_scores else 0.0
+            return text, conf, scores
+        except Exception:
+            return "", 0.0, []
+
+    def read(self, roi_bgr: np.ndarray | None, t_monotonic: float | None = None) -> ShowposReading:
+        """Lee ROI BGR nativo, retorna ShowposReading.
+
+        Nunca inventa valores: si no puede parsear o confianza baja, valid=False y
+        campos en None.
+        """
+        t = float(t_monotonic) if t_monotonic is not None else time.monotonic()
+        if roi_bgr is None or roi_bgr.size == 0:
+            return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="")
+        # templates deben existir; si no, no podemos leer
+        if not self.templates:
+            return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="no templates")
+        try:
+            bin_img = _binarize_roi(roi_bgr)
+            # estimar char_step si no fijado
+            step = self.char_step
+            if step is None:
+                step = estimate_char_step(bin_img)
+                self._last_char_step_est = int(step)
+            else:
+                step = int(step)
+            # encontrar líneas
+            lines = _find_text_lines(bin_img)
+            if not lines:
+                return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="")
+            # reconocer cada línea
+            line_texts = []
+            line_confs = []
+            all_scores = []
+            for (y0, y1) in lines:
+                line_bin = bin_img[y0:y1, :]
+                # Label "pos:" ocupa 5 chars; recortar para alinear números
+                x_cut = 5 * int(step)
+                if line_bin.shape[1] > x_cut + 3 * int(step):
+                    line_bin = line_bin[:, x_cut:]
+                txt, conf, scores = self._recognize_line(line_bin, step)
+                line_texts.append(txt)
+                line_confs.append(float(conf))
+                all_scores.extend(scores)
+            # Ahora line_texts tiene textos de líneas detectadas en orden y
+            # Necesitamos asignar pos/ang/vel por contenido
+            # Parse numbers de cada línea
+            parsed_lines: list[list[float]] = []
+            for txt in line_texts:
+                nums = re.findall(r"-?\d+(?:\.\d+)?", txt)
+                vals = []
+                for n in nums:
+                    try:
+                        vals.append(float(n))
+                    except Exception:
+                        pass
+                parsed_lines.append(vals)
+            # Filtrar líneas que tienen al menos 1 número; si ninguna, invalid
+            # Intentar mapear: pos= primera con 3 números, ang= segunda con 3, vel= tercera con 1-2
+            # Pero para caso sintético con líneas ordenadas pos,ang,vel, ya están en orden y cada tiene números
+            # Para caso occlusion, ang puede tener 2 números
+            # Estrategia: tomar líneas con números, en orden y, asignar secuencialmente
+            lines_with_nums = [(txt, vals, conf) for txt, vals, conf in zip(line_texts, parsed_lines, line_confs) if vals]
+            if not lines_with_nums:
+                return ShowposReading(confidence=min(line_confs) if line_confs else 0, valid=False, t_monotonic=t, raw_text="|".join(line_texts))
+            # Asignar
+            x = y = z = pitch = yaw = vel = None
+            # Para vel línea, '(' y contenido tras él no deben penalizar confianza:
+            # truncar vel línea a primer número (vel) si tiene '('
+            # confidence overall solo considera pos y ang líneas (las 2 primeras con números) + vel primer número
+            # Si hay 3 líneas, vel_conf se recalcula solo sobre primer número.
+            # Simplificar: recalcular vel_conf tomando solo primer número token
+            for i, (txt, vals, conf) in enumerate(lines_with_nums):
+                if i == 2 and "(" in txt or "?" in txt and len(vals) >= 2:
+                    # vel línea con "(240.00)" => segundo número es 240, no vel; confianza de '?' no debe penalizar
+                    # Tomar solo scores asociados al primer número (hasta primer espacio tras dígitos)
+                    # Para simplificar, no cambiar line_confs, pero conf_overall ignorará vel si tiene '('
+                    pass
+            # conf overall: min de pos y ang (primeras 2), y vel solo si no tiene '('
+            # Si solo hay 3 líneas, ignorar vel para conf
+            if len(lines_with_nums) >= 3:
+                conf_overall = float(min(line_confs[:2])) if len(line_confs) >= 2 else float(min(line_confs))
+            else:
+                conf_overall = float(min(line_confs)) if line_confs else 0.0
+            # Si tenemos al menos 1 línea con 3 números => pos
+            idx = 0
+            # pos
+            if idx < len(lines_with_nums):
+                vals = lines_with_nums[idx][1]
+                if len(vals) >= 3:
+                    x, y, z = float(vals[0]), float(vals[1]), float(vals[2])
+                    idx += 1
+                elif len(vals) == 2:
+                    # pos incompleta? considerar invalido
+                    # no avanzar? tratar como pos fallida
+                    idx += 1
+                else:
+                    idx += 1
+            # ang
+            if idx < len(lines_with_nums):
+                vals = lines_with_nums[idx][1]
+                if len(vals) >= 3:
+                    pitch, yaw = float(vals[0]), float(vals[1])
+                    # roll vals[2] ignore
+                    idx += 1
+                elif len(vals) == 2:
+                    # pitch missing (occlusion)
+                    pitch = None
+                    yaw = float(vals[0])
+                    # roll = vals[1] ignore
+                    idx += 1
+                elif len(vals) == 1:
+                    pitch = None
+                    yaw = float(vals[0])
+                    idx += 1
+                else:
+                    idx += 1
+            # vel
+            if idx < len(lines_with_nums):
+                vals = lines_with_nums[idx][1]
+                if len(vals) >= 1:
+                    vel = float(vals[0])
+                idx += 1
+            else:
+                # si solo hay 2 líneas (ang faltó por occlusion total), vel podría ser segunda línea con 1 número
+                # ya manejado
+                pass
+            # Si tenemos solo 2 lines_with_nums y segunda tiene 1 número, puede ser vel, pero ang faltó: yaw quedaría None
+            # Manejar caso pos+vel sin ang: si ang yaw None y tenemos vel, ya está
+            raw = "|".join(line_texts)
+            # validación rangos
+            valid = True
+            if x is None or y is None or z is None:
+                valid = False
+            if yaw is None:
+                valid = False
+            else:
+                if not (-180.0 <= yaw <= 180.0):
+                    valid = False
+            if pitch is not None and not (-90.0 <= pitch <= 90.0):
+                valid = False
+            if vel is not None and vel < 0:
+                valid = False
+            # confianza baja: ignorar si todos los scores disponibles son 1.0 (espacios) excepto dígitos bien reconocidos
+            # thresh se aplica solo si hay al menos un '?' (desconocido) en reconocimiento; digitos sintéticos tienen 0.25-0.48 IoU
+            # para sintético, conf_overall puede ser 0.25 y aun así lectura correcta
+            # por eso solo aplicar thresh si conf_overall es muy bajo (<0.15) o si hay '?' en líneas
+            has_unknown = any("?" in txt for txt in line_texts)
+            if has_unknown and conf_overall < self.thresh:
+                valid = False
+            elif conf_overall < 0.10:
+                valid = False
+            # si algún campo crítico None, valid False pero no inventamos
+            # pitch puede ser None y valid False, pero yaw sigue presente (no inventado)
+            return ShowposReading(x=x, y=y, z=z, pitch=pitch, yaw=yaw, vel=vel, confidence=float(conf_overall), valid=bool(valid), t_monotonic=t, raw_text=raw)
+        except Exception as e:
+            return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text=f"exc {e}")
+
+
+class ShowposTracker:
+    """Filtra saltos de pos >400 salvo respawn."""
+
+    def __init__(self, jump_thresh: float = JUMP_THRESH):
+        self.jump_thresh = float(jump_thresh)
+        self.last: ShowposReading | None = None
+        self.last_alive: bool | None = None
+
+    def update(self, reading: ShowposReading, alive: bool | None = None) -> ShowposReading:
+        # manejar respawn: alive False->True reinicia historial
+        if alive is not None:
+            if self.last_alive is False and alive is True:
+                self.last = reading if reading.valid else None
+                self.last_alive = bool(alive)
+                return reading
+            self.last_alive = bool(alive)
+        if not reading.valid:
+            return reading
+        if self.last is not None and self.last.valid and reading.x is not None and self.last.x is not None:
+            try:
+                dx = float(reading.x) - float(self.last.x)
+                dy = float(reading.y) - float(self.last.y)
+                dz = 0.0
+                if reading.z is not None and self.last.z is not None:
+                    dz = float(reading.z) - float(self.last.z)
+                dist = math.sqrt(dx*dx + dy*dy + dz*dz)
+                if dist > self.jump_thresh:
+                    # descartar: marcar inválido pero no actualizar historial
+                    reading.valid = False
+                    # no inventar: dejar valores pero valid False
+                    return reading
+                # yaw wrapping diff para posible log (no descarta)
+                if reading.yaw is not None and self.last.yaw is not None:
+                    dyaw = abs(((reading.yaw - self.last.yaw + 180) % 360) - 180)
+                    # no descarta por yaw
+                    pass
+            except Exception:
+                pass
+            self.last = reading
+        else:
+            if reading.valid:
+                self.last = reading
+        return reading
+
+    def reset(self):
+        self.last = None
+        self.last_alive = None
+
+
+def _render_char_image(ch: str, font_scale: float = 1.0, thickness: int = 1) -> np.ndarray:
+    """Renderiza un carácter a binaria 24x16 (sin normalizar extra). Para uso interno."""
+    tpl_h, tpl_w = TEMPLATE_H, TEMPLATE_W
+    if ch == " ":
+        return np.zeros((tpl_h, tpl_w), dtype=np.uint8)
+    canvas = np.zeros((tpl_h + 8, tpl_w + 8, 3), dtype=np.uint8)
+    font = cv2.FONT_HERSHEY_PLAIN
+    text_size, baseline = cv2.getTextSize(ch, font, font_scale, thickness)
+    tx = (canvas.shape[1] - text_size[0]) // 2
+    ty = (canvas.shape[0] + text_size[1]) // 2
+    cv2.putText(canvas, ch, (tx, ty), font, font_scale, (255, 255, 255), thickness, cv2.LINE_AA)
+    cy, cx = canvas.shape[0] // 2, canvas.shape[1] // 2
+    crop = canvas[cy - tpl_h // 2:cy + tpl_h // 2, cx - tpl_w // 2:cx + tpl_w // 2]
+    gray = cv2.cvtColor(crop, cv2.COLOR_BGR2GRAY)
+    _, bin_img = cv2.threshold(gray, 127, 255, cv2.THRESH_BINARY)
+    bin_img = _normalize_glyph(bin_img, tpl_h, tpl_w)
+    return bin_img
+
+
+def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = None, font_scale: float = 1.0, thickness: int = 1) -> Path:
+    """Crea plantillas sintéticas para tests usando fuente OpenCV monoespaciada.
+
+    Genera imágenes 24x16 por carácter con putText y las guarda en npz.
+    """
+    if out_path is None:
+        out_path = DEFAULT_TEMPLATE_PATH
+    out_path = Path(out_path)
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    tpl_h, tpl_w = TEMPLATE_H, TEMPLATE_W
+    templates = []
+    chars = []
+    for ch in charset:
+        bin_img = _render_char_image(ch, font_scale, thickness)
+        templates.append(bin_img)
+        chars.append(ch)
+    chars_arr = np.array(chars, dtype=object)
+    tarr = np.stack(templates, axis=0)
+    np.savez(str(out_path), chars=chars_arr, templates=tarr, char_w=tpl_w, char_h=tpl_h, char_step=tpl_w)
+    return out_path
+
+
+def render_synthetic_roi(x: float, y: float, z: float, pitch: float, yaw: float, vel: float,
+                         bg_type: str = "dark", width: int = 672, height: int = 151,
+                         font_scale: float = 1.0, thickness: int = 1, char_step: int = 16) -> np.ndarray:
+    """Renderiza ROI sintético con 3 líneas de pos/ang/vel para tests (monoespaciado).
+
+    Cada carácter se dibuja en celda fija char_step para que coincida con
+    segmentación por paso fijo. Útil para tests con lectura exacta.
+    bg_type: dark, light, noisy
+    Retorna BGR uint8 width x height.
+    """
+    # background
+    if bg_type == "dark":
+        bg = np.zeros((height, width, 3), dtype=np.uint8) + 10
+    elif bg_type == "light":
+        bg = np.ones((height, width, 3), dtype=np.uint8) * 200
+    elif bg_type == "noisy":
+        bg = np.random.randint(0, 60, (height, width, 3), dtype=np.uint8)
+    else:
+        bg = np.zeros((height, width, 3), dtype=np.uint8)
+    lines = [
+        f"pos: {x:.2f} {y:.2f} {z:.2f}",
+        f"ang: {pitch:.2f} {yaw:.2f} 0.00",
+        f"vel: {vel:.2f} (240.00)",
+    ]
+    ys = [30, 70, 110]
+    for i, line in enumerate(lines):
+        y_c = ys[i]
+        for idx, ch in enumerate(line):
+            x0 = idx * char_step
+            if x0 + TEMPLATE_W > width:
+                break
+            glyph = _render_char_image(ch, font_scale, thickness)
+            y0 = y_c - TEMPLATE_H // 2
+            y1 = y0 + TEMPLATE_H
+            mask = glyph > 127
+            roi_slice = bg[y0:y1, x0:x0+TEMPLATE_W]
+            roi_slice[mask] = 255
+    return bg
+

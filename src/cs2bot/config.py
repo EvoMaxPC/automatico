@@ -83,6 +83,35 @@ class KeysConfig(BaseModel):
         return cls._validate_key(v)
 
 
+class ShowposConfig(BaseModel):
+    """Parámetros de lectura showpos (cl_showpos 1).
+
+    ROI en fracciones [x0,y0,x1,y1] del monitor. Para 1920x1080 ROI ~672x151
+    cubre pos/ang/vel (y≈274/306/338 x≈2, alto ~24px). Paso char estimado por
+    autocorrelación y guardado en char_step (null = auto).
+    """
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(default=False, description="Leer showpos si npz existe")
+    roi: list[float] = Field(default=[0.0, 0.22, 0.35, 0.36], description="ROI fraccional [x0,y0,x1,y1]")
+    hz: float = Field(default=5.0, ge=0.1, le=30.0, description="Frecuencia lectura")
+    char_step: int | None = Field(default=None, ge=8, le=30, description="Paso fijo px, null=auto")
+    template_path: str = Field(default="models/showpos_glyphs.npz", min_length=1)
+
+    @field_validator("roi", mode="after")
+    @classmethod
+    def _check_roi(cls, v: list[float]) -> list[float]:
+        if len(v) != 4:
+            raise ValueError("roi debe ser [x0,y0,x1,y1]")
+        x0, y0, x1, y1 = v
+        if not (0 <= x0 <= 1 and 0 <= x1 <= 1 and 0 <= y0 <= 1 and 0 <= y1 <= 1):
+            raise ValueError("roi fracciones 0..1")
+        if x0 >= x1 or y0 >= y1:
+            raise ValueError("roi inválida x0<x1 y0<y1")
+        return v
+
+
 class ExperimentConfig(BaseModel):
     """Parámetros del experimento (dónde se guardan los resultados)."""
 
@@ -295,6 +324,7 @@ class AppConfig(BaseModel):
     keys: KeysConfig = Field(default_factory=KeysConfig)
     experiment: ExperimentConfig
     agent: AgentConfig = Field(default_factory=AgentConfig)
+    showpos: ShowposConfig = Field(default_factory=ShowposConfig)
 
 
 class ConfigError(Exception):

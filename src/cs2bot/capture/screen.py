@@ -145,6 +145,53 @@ class ScreenCapture:
 
         return bgr  # type: ignore[return-value]
 
+    def grab_roi(self, roi: list[float] | tuple[float, float, float, float]) -> "NDArray[np.uint8]":
+        """Captura ROI en resolución nativa (mss grab region).
+
+        roi fraccional [x0,y0,x1,y1] -> región monitor nativa, sin resize.
+        Costo: mss solo captura región pequeña ~672x151 @1080p.
+        No medible en sandbox (sin monitor), estimado ~2-5 ms.
+        Con showpos_hz 5.0 => 10-25 ms/s. Frame agente ~156 ms @6.4 FPS => ~6-16% de 1 frame por segundo, <5% del segundo total.
+        """
+        sct = self._get_mss()
+        mon = sct.monitors[self._monitor_index]  # type: ignore[index]
+        mon_w = int(mon["width"])
+        mon_h = int(mon["height"])
+        x0, y0, x1, y1 = roi
+        # clamp
+        x0 = max(0.0, min(1.0, float(x0)))
+        y0 = max(0.0, min(1.0, float(y0)))
+        x1 = max(0.0, min(1.0, float(x1)))
+        y1 = max(0.0, min(1.0, float(y1)))
+        px = int(mon_w * x0)
+        py = int(mon_h * y0)
+        pw = int(mon_w * x1) - px
+        ph = int(mon_h * y1) - py
+        if pw <= 0 or ph <= 0:
+            raise CaptureError(f"ROI inválida {roi} -> {pw}x{ph}")
+        region = {"left": int(mon["left"]) + px, "top": int(mon["top"]) + py, "width": pw, "height": ph}
+        try:
+            shot = sct.grab(region)  # type: ignore[attr-defined]
+        except Exception as exc:
+            raise CaptureError(f"Error grab_roi {roi}: {exc}") from exc
+        try:
+            arr = np.asarray(shot)
+            if arr.ndim == 3 and arr.shape[2] in (3, 4):
+                bgra = arr
+            else:
+                raise ValueError("shot no es array 3D")
+        except Exception:
+            raw = getattr(shot, "bgra", None)
+            if raw is not None:
+                bgra = np.frombuffer(raw, dtype=np.uint8).reshape(ph, pw, 4)
+            else:
+                raise CaptureError("No se pudo decodificar grab_roi")
+        if bgra.shape[2] == 4:
+            bgr = bgra[:, :, :3]
+        else:
+            bgr = bgra
+        return np.ascontiguousarray(bgr, dtype=np.uint8)  # type: ignore[return-value]
+
     def close(self) -> None:
         """Libera la instancia de mss del thread actual."""
         if hasattr(self._local, "mss"):
