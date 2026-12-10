@@ -299,12 +299,11 @@ def run_preflight(
     else:
         results.append({"name": "Captura", "status": "OK", "detail": "Omitido por --no-capture", "action": ""})
 
-    # 9) Showpos (2s, no FALTA)
+    # 9) Showpos (2s, no FALTA, solo si enabled)
     try:
-        from pathlib import Path as _P
         enabled = bool(getattr(getattr(cfg, "showpos", None), "enabled", False))
         if not enabled:
-            results.append({"name": "Showpos", "status": "OK", "detail": "Deshabilitado (showpos.enabled false)", "action": ""})
+            pass
         else:
             tpl_path = getattr(cfg.showpos, "template_path", "models/showpos_glyphs.npz")
             tpl_p = _P(tpl_path)
