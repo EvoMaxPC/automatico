@@ -3045,6 +3045,36 @@ def dataset_merge(
     typer.echo(f"Merge total {res['total']} -> {output}")
 
 
+def _get_foreground_title() -> str:
+    """Obtiene título ventana en primer plano vía ctypes (igual que run)."""
+    try:
+        import ctypes
+        user32 = ctypes.windll.user32  # type: ignore
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        buf = ctypes.create_unicode_buffer(512)
+        user32.GetWindowTextW(hwnd, buf, 512)
+        return buf.value or ""
+    except Exception:
+        return ""
+
+
+def _wait_for_cs2_window(timeout: float = 90.0) -> str | None:
+    """Espera hasta timeout a que foreground contenga counter-strike, imprime cada 5s."""
+    start = time.monotonic()
+    last_print = 0.0
+    while time.monotonic() - start < timeout:
+        title = _get_foreground_title()
+        if "counter-strike" in title.lower():
+            return title
+        if time.monotonic() - last_print >= 5:
+            typer.echo(f"Esperando CS2... ventana actual: '{title}'")
+            last_print = time.monotonic()
+        time.sleep(0.5)
+    return None
+
+
 @app.command("showpos-debug")
 def showpos_debug(
     image: Path = typer.Option(..., "--image", help="PNG a debuggear"),
@@ -3062,19 +3092,33 @@ def showpos_learn(
     template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas (default config showpos.template_path)"),
     duration: int = typer.Option(20, "--duration", help="Segundos de captura"),
 ) -> None:
-    """Interactivo 20s countdown 6s ~5Hz, segmenta, agrupa por distancia, PNG contacto numerado runs/showpos/, prompt utf-8 por grupo, guarda models/showpos_glyphs.npz, confirma sobrescritura, lista faltantes."""
+    """Interactivo 20s countdown 6s ~5Hz, segmenta, agrupa por distancia, PNG contacto numerado runs/showpos/, prompt utf-8 por grupo, guarda models/showpos_glyphs.npz, confirma sobrescritura, lista faltantes.
+
+    Guarda siempre primer ROI crudo en runs/showpos/raw_first.png.
+    Si no extrae glifos, guarda binarizada/lineas del primer frame y no persiste char_step.
+    """
     cfg = load_config()
     tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
-    # confirmar si existe
+    # verificar ventana CS2 (hasta 90s)
+    fg = _wait_for_cs2_window(90)
+    if fg is None:
+        typer.secho(f"Ventana no es CS2 (timeout 90s), título actual: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
     if tpl_path.exists():
         ans = typer.confirm(f"Plantillas {tpl_path} existe, ¿sobrescribir?", default=False)
         if not ans:
             typer.echo("Cancelado.")
             raise typer.Exit(0)
+    typer.echo(f"Ventana en primer plano: '{_get_foreground_title()}'")
     typer.echo("showpos-learn: en 6s capturará el ROI ~5 Hz mientras caminás y girás. ¡Enfocá CS2 con cl_showpos 1!")
     for i in range(6, 0, -1):
         typer.echo(f"  {i}...")
         time.sleep(1)
+    cur_title = _get_foreground_title()
+    typer.echo(f"Título al capturar: '{cur_title}'")
+    if "counter-strike" not in cur_title.lower():
+        typer.secho(f"Abortado: ventana no es CS2 '{cur_title}' - no se escribe nada", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
     # captura
     from cs2bot.capture.screen import ScreenCapture
     cap = ScreenCapture(cfg)
@@ -3103,17 +3147,28 @@ def showpos_learn(
         typer.echo("Sin frames capturados.", err=True)
         raise typer.Exit(1)
     typer.echo(f"Capturados {len(frames)} frames.")
+    # guardar siempre primer ROI crudo en runs/showpos/raw_first.png
+    try:
+        out_dir_raw = PROJECT_ROOT / cfg.experiment.output_dir / "showpos"
+        out_dir_raw.mkdir(parents=True, exist_ok=True)
+        cv2.imwrite(str(out_dir_raw / "raw_first.png"), frames[0])
+        print(f"Guardado raw_first.png {frames[0].shape}")
+    except Exception as e:
+        typer.echo(f"No se pudo guardar raw_first: {e}", err=True)
     # segmentación básica: binarizar y extraer celdas
-    from cs2bot.vision.showpos import _binarize_roi, _find_text_lines, estimate_char_step, _normalize_glyph, TEMPLATE_H, TEMPLATE_W, CHARSET, DEFAULT_TEMPLATE_PATH
+    from cs2bot.vision.showpos import _binarize_roi, _find_text_lines, estimate_char_step, _normalize_glyph, TEMPLATE_H, TEMPLATE_W, CHARSET, DEFAULT_TEMPLATE_PATH, _binarize_roi_with_info, _find_text_lines_with_info, estimate_char_step_float
     import cv2
     # estimar char_step por autocorrelación sobre primer frame bueno
     char_step_est = 16
+    char_step_est_f = 16.0
     try:
-        bin0 = _binarize_roi(frames[0])
-        char_step_est = int(estimate_char_step(bin0))
+        bin0, meth, info = _binarize_roi_with_info(frames[0])
+        char_step_est_f, _ = estimate_char_step_float(bin0)
+        char_step_est = int(round(char_step_est_f))
+        print(f"char_step estimado {char_step_est_f:.2f} redondeado {char_step_est} método={meth} pct={info.get('pct',0):.2f}%")
     except Exception:
         pass
-    typer.echo(f"char_step estimado {char_step_est} (guardado en config)")
+    typer.echo(f"char_step estimado {char_step_est_f:.2f} (redondeado {char_step_est})")
     # extraer glifos: para cada frame, encontrar líneas, cortar celdas con contenido
     all_glyphs: list[np.ndarray] = []
     for bgr in frames:
@@ -3142,6 +3197,21 @@ def showpos_learn(
             continue
     if not all_glyphs:
         typer.echo("No se extrajeron glifos.", err=True)
+        # guardar binarizada y lineas del primer frame + cifras punto1
+        try:
+            bin0, meth, info = _binarize_roi_with_info(frames[0])
+            cv2.imwrite(str(out_dir_raw / "binarizada.png"), bin0)
+            lines, linfo = _find_text_lines_with_info(bin0)
+            vis = frames[0].copy()
+            for y0,y1 in lines:
+                cv2.rectangle(vis, (0,y0), (vis.shape[1]-1,y1), (0,255,0),1)
+            cv2.imwrite(str(out_dir_raw / "lineas.png"), vis)
+            print(f"Binarización: método={meth} pct={info.get('pct',0):.2f}%")
+            print(f"Líneas: {lines} thr={linfo.get('thr',0):.1f}")
+            print(f"char_step: {char_step_est_f:.2f}")
+            print(f"Guardado binarizada.png y lineas.png en {out_dir_raw} (no se persiste char_step)")
+        except Exception as e:
+            typer.echo(f"Error guardando debug: {e}", err=True)
         raise typer.Exit(1)
     # agrupar por distancia euclídea normalizada (simple)
     # calcular dist entre glifos aplanados
@@ -3255,25 +3325,44 @@ def showpos_probe(
 ) -> None:
     """Lee showpos a showpos_hz e imprime líneas, guarda PNGs de válidas/inválidas. No envía teclas."""
     cfg = load_config()
+    fg = _wait_for_cs2_window(90)
+    if fg is None:
+        typer.secho(f"Ventana no es CS2 (timeout 90s) título: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
     tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
     if not tpl_path.exists():
         typer.secho(f"Falta plantillas {tpl_path}. Generá con: python -m cs2bot.main showpos-learn", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
+    typer.echo(f"Ventana en primer plano: '{_get_foreground_title()}'")
     typer.echo("showpos-probe: en 6s leerá a showpos_hz. ¡Enfocá CS2 con cl_showpos 1! No envía teclas/mouse.")
     for i in range(6, 0, -1):
         typer.echo(f"  {i}...")
         time.sleep(1)
+    cur_title = _get_foreground_title()
+    typer.echo(f"Título al capturar: '{cur_title}'")
+    if "counter-strike" not in cur_title.lower():
+        typer.secho(f"Abortado: ventana no es CS2 '{cur_title}' - no se escribe nada", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
     from cs2bot.vision.showpos import ShowposReader
     from cs2bot.capture.screen import ScreenCapture
     reader = ShowposReader(template_path=tpl_path, char_step=cfg.showpos.char_step)
     cap = ScreenCapture(cfg)
+    # guardar siempre primer ROI crudo
+    try:
+        roi0 = cap.grab_roi(cfg.showpos.roi)
+        out_probe_raw = PROJECT_ROOT / cfg.experiment.output_dir / "showpos" / "raw_first.png"
+        out_probe_raw.parent.mkdir(parents=True, exist_ok=True)
+        import cv2 as _cv2
+        _cv2.imwrite(str(out_probe_raw), roi0)
+        print(f"Guardado raw_first.png {roi0.shape}")
+    except Exception as e:
+        typer.echo(f"raw_first error: {e}", err=True)
     t_end = time.monotonic() + float(seconds)
     hz = float(cfg.showpos.hz)
     interval = 1.0 / hz if hz > 0 else 0.2
     valid_n = 0
     total = 0
     confs: list[float] = []
-    # buffers PNGs
     invalid_saves: list[tuple[np.ndarray, str]] = []
     valid_saves: list[tuple[np.ndarray, str]] = []
     typer.echo("t x y z pitch yaw vel confidence valid")
