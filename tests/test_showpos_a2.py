@@ -23,10 +23,10 @@ from cs2bot.config import ShowposConfig
 
 
 def test_roi_real_defaults():
-    assert DEFAULT_ROI == [0.0, 0.236, 0.26, 0.332]
+    assert DEFAULT_ROI == [0.0, 0.236, 0.30, 0.332]
     cfg = ShowposConfig()
-    assert cfg.roi == [0.0, 0.236, 0.26, 0.332]
-    # 1080p: y 0.236*1080=255, 0.332*1080=359 => alto 104, x 0.26*1920~499
+    assert cfg.roi == [0.0, 0.236, 0.30, 0.332]
+    # 1080p: y 0.236*1080=255, 0.332*1080=359 => alto 104, x 0.30*1920~576 (500 no alcanza para 30 chars ~540px)
     assert abs(DEFAULT_ROI[1]*1080 - 255) < 2
     assert abs(DEFAULT_ROI[3]*1080 - 359) < 2
 
@@ -147,6 +147,22 @@ def test_debug_sintetico(tmp_path):
     assert r.valid
     assert (out_dir / "binarizada.png").exists()
     assert (out_dir / "lineas.png").exists()
+
+
+def test_roi_ancho_576_30_chars(tmp_path):
+    # 30 chars con negativos mide ~540px, no entra en 500 (0.26*1920) pero si en 576 (0.30*1920)
+    p = tmp_path / "t.npz"
+    create_synthetic_templates(out_path=p, charset=CHARSET, char_step=17)
+    reader = ShowposReader(template_path=p)
+    # linea pos de 30 chars: "pos:  -1436.23 -1581.92 -12.34"
+    x, y, z = -1436.23, -1581.92, -12.34
+    # render con width 576 (nuevo ROI) debe leer completo
+    roi = render_synthetic_roi(x, y, z, 10.0, 20.0, 50.0, bg_type="dark", char_step=17, width=576, height=104)
+    r = reader.read(roi)
+    assert r.valid, f"576px deberia leer completo, got {r} raw {r.raw_text}"
+    assert r.x is not None and abs(r.x - x) < 0.02
+    assert r.y is not None and abs(r.y - y) < 0.02
+    assert r.z is not None and abs(r.z - z) < 0.02
 
 
 def test_abort_sin_cs2(tmp_path):

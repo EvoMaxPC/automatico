@@ -6,7 +6,7 @@ captura de pantalla. Sin Tesseract ni dependencias pesadas.
 
 Características clave:
 - Captura ROI en resolución nativa (mss grab region) no desde frame reducido.
-  ROI [0.0,0.236,0.26,0.332] => 500x104 @1080p (y 255-359, centros 274/306/338, paso 17px alto24 cada32px).
+  ROI [0.0,0.236,0.30,0.332] => 576x104 @1080p (y 255-359, centros 274/306/338, paso 17px alto24 cada32px).
   Verificación geometría real: 26 chars en 441px =>17.0px, x valores tras 6 chars (x≈104).
   grab_roi no medible en sandbox, estimado 2-5 ms. Total 3-7 ms/lect ×5Hz=15-35ms/s vs frame 156ms @6.4FPS.
 - Binarización robusta sobre fondo claro: blanco casi puro (canales >=200 saturación <=30 brillo >=180)
@@ -33,7 +33,7 @@ import numpy as np
 # Carpeta repo para defaults
 from cs2bot.config import PROJECT_ROOT
 
-DEFAULT_ROI = [0.0, 0.236, 0.26, 0.332]  # solo pos/ang/vel verificado geometría 255-359 y 0-499 @1080p
+DEFAULT_ROI = [0.0, 0.236, 0.30, 0.332]  # solo pos/ang/vel verificado geometría 255-359 y 0-575 @1080p (ancho 576, 30 chars con negativos mide ~540px)
 DEFAULT_HZ = 5.0
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "models" / "showpos_glyphs.npz"
 CHARSET = "0123456789.- posangvel:namstijuGmeTo():"  # dígitos + etiquetas pos/ang/vel + filtradas + parentesis/colon
@@ -779,7 +779,8 @@ def render_synthetic_roi(x: float, y: float, z: float, pitch: float, yaw: float,
         f"ang: {pitch:.2f} {yaw:.2f} 0.00",
         f"vel: {vel:.2f} (240.00)",
     ]
-    ys = [30, 70, 110]
+    # y centros: para 104px alto (ROI 0.236-0.332) usar 20,52,84 (cada 32, alto24)
+    ys = [20, 52, 84] if height <= 110 else [30, 70, 110]
     for i, line in enumerate(lines):
         y_c = ys[i]
         for idx, ch in enumerate(line):

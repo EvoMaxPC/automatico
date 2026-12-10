@@ -94,7 +94,7 @@ class ShowposConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     enabled: bool = Field(default=False, description="Leer showpos si npz existe")
-    roi: list[float] = Field(default=[0.0, 0.236, 0.26, 0.332], description="ROI fraccional [x0,y0,x1,y1] solo pos/ang/vel (ver geometría y≈255-359 x0-499 @1080p, paso 17px alto24 cada32px centros 274/306/338)")
+    roi: list[float] = Field(default=[0.0, 0.236, 0.30, 0.332], description="ROI fraccional [x0,y0,x1,y1] solo pos/ang/vel (ver geometría y≈255-359 x0-575 @1080p, paso 17px alto24 cada32px centros 274/306/338; ancho 576px para 30 chars con negativos ~540px)")
     hz: float = Field(default=5.0, ge=0.1, le=30.0, description="Frecuencia lectura")
     char_step: int | None = Field(default=None, ge=8, le=30, description="Paso fijo px, null=auto")
     template_path: str = Field(default="models/showpos_glyphs.npz", min_length=1)

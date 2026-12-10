@@ -33,7 +33,7 @@ keys:
 
 showpos:
   enabled: false
-  roi: [0.0, 0.236, 0.26, 0.332]
+  roi: [0.0, 0.236, 0.30, 0.332]
   hz: 5.0
   char_step: null
   template_path: "models/showpos_glyphs.npz"
