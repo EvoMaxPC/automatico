@@ -299,6 +299,72 @@ def run_preflight(
     else:
         results.append({"name": "Captura", "status": "OK", "detail": "Omitido por --no-capture", "action": ""})
 
+    # 9) Showpos (2s, no FALTA)
+    try:
+        from pathlib import Path as _P
+        enabled = bool(getattr(getattr(cfg, "showpos", None), "enabled", False))
+        if not enabled:
+            results.append({"name": "Showpos", "status": "OK", "detail": "Deshabilitado (showpos.enabled false)", "action": ""})
+        else:
+            tpl_path = getattr(cfg.showpos, "template_path", "models/showpos_glyphs.npz")
+            tpl_p = _P(tpl_path)
+            if not tpl_p.is_absolute():
+                tpl_p = PROJECT_ROOT / tpl_p
+            if not tpl_p.exists():
+                results.append({"name": "Showpos", "status": "ALERTA", "detail": f"Falta plantilla {tpl_p} (ejecutá showpos-learn)", "action": "Generá plantillas con showpos-learn"})
+            else:
+                # intentar 2s de lectura
+                hz = float(getattr(cfg.showpos, "hz", 5.0))
+                roi = getattr(cfg.showpos, "roi", [0, 0.22, 0.35, 0.36])
+                try:
+                    from cs2bot.capture.screen import ScreenCapture as _SC
+                    from cs2bot.vision.showpos import ShowposReader
+                    cap2 = capture
+                    created = False
+                    if cap2 is None and not no_capture:
+                        try:
+                            cap2 = _SC(cfg)
+                            created = True
+                        except Exception:
+                            cap2 = None
+                    reader = ShowposReader(template_path=tpl_p, char_step=getattr(cfg.showpos, "char_step", None))
+                    ok_n = 0
+                    total_n = 0
+                    deadline = time.monotonic() + 2.0
+                    interval = 1.0 / hz if hz > 0 else 0.5
+                    while time.monotonic() < deadline:
+                        t0 = time.monotonic()
+                        if cap2 is not None:
+                            try:
+                                grab_fn = capture_grab_fn or (lambda: cap2.grab_roi(roi))  # type: ignore
+                                roi_bgr = grab_fn()
+                                r = reader.read(roi_bgr, t_monotonic=t0)
+                                total_n += 1
+                                if r.valid:
+                                    ok_n += 1
+                            except Exception:
+                                total_n += 1
+                        else:
+                            total_n += 1
+                        dt = time.monotonic() - t0
+                        sl = interval - dt
+                        if sl > 0:
+                            time.sleep(sl)
+                    if created:
+                        try:
+                            cap2.close()
+                        except Exception:
+                            pass
+                    pct = (ok_n / total_n * 100) if total_n else 0
+                    if pct >= 50:
+                        results.append({"name": "Showpos", "status": "OK", "detail": f"{ok_n}/{total_n} válidas {pct:.0f}%", "action": ""})
+                    else:
+                        results.append({"name": "Showpos", "status": "ALERTA", "detail": f"{ok_n}/{total_n} válidas {pct:.0f}% (<50%)", "action": "Verificá cl_showpos 1 y ROI"})
+                except Exception as e:
+                    results.append({"name": "Showpos", "status": "ALERTA", "detail": f"Error: {e}", "action": ""})
+    except Exception as e:
+        results.append({"name": "Showpos", "status": "ALERTA", "detail": f"Error: {e}", "action": ""})
+
     # 7) Espacio libre
     try:
         free_fn = disk_usage_fn or (lambda p: shutil.disk_usage(str(p)).free)

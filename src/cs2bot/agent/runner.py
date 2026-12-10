@@ -96,8 +96,32 @@ def run_agent_loop(
             "Falta calibración: counts_per_px_x/y es null y no hay runs/calibration.json. "
             "Ejecutá: python -m cs2bot.main agent-calibrate"
         )
-    # si hay override, crear cfg efectiva
+    # showpos: inyectar ROI a ignore_zones y preparar lector
     effective_cfg = cfg.agent
+    showpos_reader = None
+    showpos_tracker = None
+    showpos_next_t = 0.0
+    try:
+        if getattr(cfg, "showpos", None) and getattr(cfg.showpos, "enabled", False):
+            roi = getattr(cfg.showpos, "roi", None)
+            if roi and len(roi) == 4:
+                iz = list(effective_cfg.ignore_zones) if effective_cfg.ignore_zones else []
+                if list(roi) not in [list(z) for z in iz]:
+                    iz.append(list(roi))
+                    effective_cfg = effective_cfg.model_copy(update={"ignore_zones": iz})
+            try:
+                from pathlib import Path as _P
+                from cs2bot.vision.showpos import ShowposReader, ShowposTracker
+                tpl_p = _P(cfg.showpos.template_path) if getattr(cfg.showpos, "template_path", None) else _P("models/showpos_glyphs.npz")
+                if not tpl_p.is_absolute():
+                    tpl_p = PROJECT_ROOT / tpl_p
+                if tpl_p.exists():
+                    showpos_reader = ShowposReader(template_path=tpl_p, char_step=getattr(cfg.showpos, "char_step", None))
+                    showpos_tracker = ShowposTracker()
+            except Exception:
+                pass
+    except Exception:
+        pass
     if conf_override is not None:
         effective_cfg = effective_cfg.model_copy(update={"conf_acquire": conf_override, "conf_keep": min(conf_override, effective_cfg.conf_keep)})
 
@@ -511,6 +535,41 @@ def run_agent_loop(
                 det_age_frames = None
             coasting = det_age_frames is not None and det_age_frames > 0
 
+            # showpos lectura a showpos_hz
+            sp_x = sp_y = sp_z = sp_pitch = sp_yaw = sp_vel = None
+            sp_valid = False
+            sp_age_ms = None
+            try:
+                if showpos_reader and showpos_tracker is not None and now >= showpos_next_t:
+                    hz = float(getattr(cfg.showpos, "hz", 5.0))
+                    showpos_next_t = now + (1.0 / hz if hz > 0 else 0.2)
+                    try:
+                        roi_bgr = capture.grab_roi(cfg.showpos.roi)  # type: ignore
+                        r = showpos_reader.read(roi_bgr, t_monotonic=now)
+                        # tracker continuidad >400 salvo muerte/respawn GSI
+                        alive = bool(getattr(agent_state, "alive", True))
+                        tr = showpos_tracker.update(r, alive=alive)
+                        if tr.valid:
+                            sp_x, sp_y, sp_z = tr.x, tr.y, tr.z
+                            sp_pitch, sp_yaw, sp_vel = tr.pitch, tr.yaw, tr.vel
+                            sp_valid = True
+                            try:
+                                sp_age_ms = int((now - tr.t_monotonic) * 1000)
+                            except Exception:
+                                sp_age_ms = 0
+                        else:
+                            # sin válida, mantener última válida con edad
+                            if showpos_tracker.last and showpos_tracker.last.valid:
+                                sp_x, sp_y, sp_z = showpos_tracker.last.x, showpos_tracker.last.y, showpos_tracker.last.z
+                                sp_pitch, sp_yaw, sp_vel = showpos_tracker.last.pitch, showpos_tracker.last.yaw, showpos_tracker.last.vel
+                                try:
+                                    sp_age_ms = int((now - showpos_tracker.last.t_monotonic) * 1000)
+                                except Exception:
+                                    sp_age_ms = None
+                    except Exception:
+                        pass
+            except Exception:
+                pass
             # motion diff con MotionBuffer 0.3s + ignore_zones (corrige pared)
             motion_score: float | None = None
             try:
@@ -806,6 +865,14 @@ def run_agent_loop(
                 },
                 "fire_reason": fire_reason_log,
                 "aim_reason": aim_reason_log,
+                "sp_x": sp_x,
+                "sp_y": sp_y,
+                "sp_z": sp_z,
+                "sp_pitch": sp_pitch,
+                "sp_yaw": sp_yaw,
+                "sp_vel": sp_vel,
+                "sp_valid": sp_valid,
+                "sp_age_ms": sp_age_ms,
                 "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
                 "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
                 "pos_x": (gsi_pos[0] if gsi_pos and len(gsi_pos)>=1 else None),
