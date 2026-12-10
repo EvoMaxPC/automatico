@@ -728,7 +728,7 @@ def _render_char_image(ch: str, font_scale: float = 1.0, thickness: int = 1) -> 
     return bin_img
 
 
-def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = None, font_scale: float = 1.0, thickness: int = 1, char_step: int | float = 17) -> Path:
+def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = None, font_scale: float = 1.0, thickness: int = 1, char_step: int | float = 16) -> Path:
     """Crea plantillas sintéticas para tests usando fuente OpenCV monoespaciada.
 
     Genera imágenes 24x16 por carácter con putText y las guarda en npz.
