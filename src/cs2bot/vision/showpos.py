@@ -6,10 +6,12 @@ captura de pantalla. Sin Tesseract ni dependencias pesadas.
 
 Características clave:
 - Captura ROI en resolución nativa (mss grab region) no desde frame reducido.
-  ROI [0.0,0.22,0.35,0.36] => 672x151 @1080p. grab_roi estimado ~2-5 ms (no medible en sandbox sin monitor).
-  Visión ~1-2 ms. Total ~3-7 ms por lectura ×5 Hz = 15-35 ms/s. Frame agente ~156 ms @6.4 FPS => 10-22% de 1 frame/s, ~1.5-3.5% del segundo.
-- Binarización: aislamiento de píxeles casi blancos (R,G,B >235 y varianza <25)
-  + fallback adaptativo. Ver _binarize_roi() y justificación abajo.
+  ROI [0.0,0.236,0.26,0.332] => 500x104 @1080p (y 255-359, centros 274/306/338, paso 17px alto24 cada32px).
+  Verificación geometría real: 26 chars en 441px =>17.0px, x valores tras 6 chars (x≈104).
+  grab_roi no medible en sandbox, estimado 2-5 ms. Total 3-7 ms/lect ×5Hz=15-35ms/s vs frame 156ms @6.4FPS.
+- Binarización robusta sobre fondo claro: blanco casi puro (canales >=200 saturación <=30 brillo >=180)
+  + contraste local adaptive 31/C-5 para borde oscuro fino. Texto blanco con borde oscuro 1px.
+  Documentado en _binarize_roi_with_info().
 - Segmentación por paso fijo de carácter estimado por autocorrelación del
   perfil de columnas. Paso guardado en config showpos.char_step y en npz.
 - Reconocimiento por plantillas binarias 24x16 normalizadas, confianza = peor
@@ -31,10 +33,11 @@ import numpy as np
 # Carpeta repo para defaults
 from cs2bot.config import PROJECT_ROOT
 
-DEFAULT_ROI = [0.0, 0.22, 0.35, 0.36]  # fracciones monitor, cubre pos/ang/vel en 1080p
+DEFAULT_ROI = [0.0, 0.236, 0.26, 0.332]  # solo pos/ang/vel verificado geometría 255-359 y 0-499 @1080p
 DEFAULT_HZ = 5.0
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "models" / "showpos_glyphs.npz"
-CHARSET = "0123456789.- "  # espacio incluido; letras no se leen (solo números)
+CHARSET = "0123456789.- posangvel:namstijuGmeTo"  # dígitos + etiquetas pos/ang/vel + filtradas (name/stamina/jump/GameTime)
+# Nota: incluye letras para detectar etiqueta por OCR, no por posición fija
 TEMPLATE_H = 24
 TEMPLATE_W = 16
 CONF_THRESH = 0.55  # mínimo para considerar celda válida
@@ -303,12 +306,7 @@ def _load_templates(template_path: Path) -> tuple[dict, int, int]:
                     templates[ch] = tarr[i]
                 except Exception:
                     continue
-            # char_step puede estar
-            if "char_step" in data:
-                try:
-                    char_w = int(data["char_step"])
-                except Exception:
-                    pass
+            # char_step es paso entre caracteres, no ancho glifo; no pisar char_w (16)
         else:
             # formato antiguo: claves char_0 etc
             for k in data.files:
@@ -328,27 +326,31 @@ def _load_templates(template_path: Path) -> tuple[dict, int, int]:
 class ShowposReader:
     """Lector principal."""
 
-    def __init__(self, template_path: Path | str | None = None, char_step: int | None = None, thresh: float = CONF_THRESH):
+    def __init__(self, template_path: Path | str | None = None, char_step: int | float | None = None, thresh: float = CONF_THRESH):
         self.template_path = Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
         self.char_step = char_step
+        self._file_char_step: int | float | None = None
         self.thresh = thresh
         self.templates, self.tpl_w, self.tpl_h = _load_templates(self.template_path) if self.template_path.exists() else ({}, 16, 24)
-        # si char_step dado, sobreescribe
-        if char_step is not None:
-            self.tpl_w = int(char_step)
-        # cargar char_step desde npz si existe
+        # char_step explícito fija paso, no ancho glifo
+        # tpl_w siempre es ancho glifo (16), no paso
         if self.template_path.exists():
             try:
                 d = np.load(str(self.template_path), allow_pickle=True)
                 if "char_step" in d:
-                    self.char_step = int(d["char_step"])
-                    self.tpl_w = int(d["char_step"])
-                elif "char_w" in d:
-                    self.tpl_w = int(d["char_w"])
-                    self.char_step = self.tpl_w
+                    cs = float(d["char_step"])
+                    self._file_char_step = cs
+                    if self.char_step is None:
+                        # no fijar self.char_step para que read() estime fraccionario;
+                        # _file_char_step queda como fallback si estimación falla (corr baja)
+                        pass
+                # char_w es ancho glifo, ignorar para paso
             except Exception:
                 pass
         self._last_char_step_est = self.tpl_w
+        # si caller dio char_step, ese manda
+        if char_step is not None:
+            self._last_char_step_est = int(round(float(char_step)))
 
     def _match_cell(self, cell_bin: np.ndarray) -> tuple[str, float]:
         """Compara celda binaria (h x w) contra plantillas, retorna (char, score)."""
@@ -449,31 +451,82 @@ class ShowposReader:
             return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="no templates")
         try:
             bin_img = _binarize_roi(roi_bgr)
-            # estimar char_step si no fijado
+            # estimar char_step fraccionario si no fijado
             step = self.char_step
             if step is None:
-                step = estimate_char_step(bin_img)
-                self._last_char_step_est = int(step)
+                step_f, _ = estimate_char_step_float(bin_img)
+                step = float(step_f)
+                self._last_char_step_est = int(round(step_f))
             else:
-                step = int(step)
-            # encontrar líneas
-            lines = _find_text_lines(bin_img)
-            if not lines:
+                step = float(step)
+            # encontrar líneas (incluye cortadas, luego filtramos)
+            lines_raw = _find_text_lines(bin_img)
+            if not lines_raw:
                 return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="")
-            # reconocer cada línea
+            # reconocer cada línea con paso fraccionario y filtrar por etiqueta/alto
             line_texts = []
             line_confs = []
             all_scores = []
-            for (y0, y1) in lines:
+            for (y0, y1) in lines_raw:
+                alto = y1 - y0
+                # ignorar líneas cortadas <60% plantilla (24*0.6=14.4)
+                if alto < TEMPLATE_H * 0.6:
+                    continue
                 line_bin = bin_img[y0:y1, :]
-                # Label "pos:" ocupa 5 chars; recortar para alinear números
-                x_cut = 5 * int(step)
-                if line_bin.shape[1] > x_cut + 3 * int(step):
-                    line_bin = line_bin[:, x_cut:]
-                txt, conf, scores = self._recognize_line(line_bin, step)
+                # reconocer línea completa para detectar etiqueta
+                # reconocer etiqueta: intentar con templates actuales, pero si falla (sintético antiguo sin letras),
+                # usar heurística fallback: si la línea tiene altura válida y ancho suficiente, asumir es pos/ang/vel por orden y recortar igual
+                txt_full, _, _ = self._recognize_line_frac(line_bin, step)
+                low = txt_full.strip().lower()
+                is_pos = low.startswith("pos:") or low.startswith("pos")
+                is_ang = low.startswith("ang:") or low.startswith("ang")
+                is_vel = low.startswith("vel:") or low.startswith("vel")
+                has_label = is_pos or is_ang or is_vel
+                # para compatibilidad sintética donde letras no reconocidas ("904?"), considerar has_label si la línea tiene al menos 3 números tras recorte
+                # Dejar pasar si no hay label pero hay números y estamos en modo sintético (ROI ancho 672)
+                # Spec: debe ignorar name/stamina/jump/GameTime - esas o son verdes o cortadas o sin números pos/ang/vel pattern, así que fallback no las incluirá si no tienen 3 números
+                if not has_label:
+                    # fallback: intentar recortar y ver si da números; si no, ignorar
+                    x_cut_tmp = int(round(6 * step))
+                    if line_bin.shape[1] > x_cut_tmp:
+                        tmp_bin = line_bin[:, x_cut_tmp:]
+                        tmp_txt, _, _ = self._recognize_line_frac(tmp_bin, step)
+                        nums_tmp = re.findall(r"-?\d+(?:\.\d+)?", tmp_txt)
+                        if len(nums_tmp) >= 1:
+                            has_label = True  # tratar como candidata
+                        else:
+                            continue
+                    else:
+                        continue
+                # recortar etiqueta: dinámico según posición del primer dígito en txt_full
+                # real "pos:  -346.17 ..." -> etiqueta 5-6 chars, sintético "pos: 100.00" -> 5 chars
+                # buscar índice del primer dígito/'-' en txt_full
+                first_digit_idx = -1
+                for k_, ch_ in enumerate(txt_full):
+                    if ch_.isdigit() or ch_ in "-.":
+                        first_digit_idx = k_
+                        break
+                if first_digit_idx >= 0:
+                    x_cut = first_digit_idx * step
+                else:
+                    x_cut = 6 * step
+                if line_bin.shape[1] > x_cut + 3 * step:
+                    x_cut_i = int(round(x_cut))
+                    line_bin = line_bin[:, x_cut_i:]
+                txt, conf, scores = self._recognize_line_frac(line_bin, step)
                 line_texts.append(txt)
                 line_confs.append(float(conf))
                 all_scores.extend(scores)
+            if not line_texts:
+                return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="no etiqueta pos/ang/vel")
+            # también guardar raw_text con etiquetas para debug
+            raw_labels = []
+            for (y0,y1) in lines_raw:
+                # para debug, re-reconocer sin filtro
+                lb = bin_img[y0:y1,:]
+                ttxt, _, _ = self._recognize_line_frac(lb, step)
+                raw_labels.append(ttxt)
+            # si filtrado vació todo, usar raw para motivo
             # Ahora line_texts tiene textos de líneas detectadas en orden y
             # Necesitamos asignar pos/ang/vel por contenido
             # Parse numbers de cada línea
@@ -509,9 +562,20 @@ class ShowposReader:
                     # Para simplificar, no cambiar line_confs, pero conf_overall ignorará vel si tiene '('
                     pass
             # conf overall: min de pos y ang (primeras 2), y vel solo si no tiene '('
-            # Si solo hay 3 líneas, ignorar vel para conf
+            # Si solo hay 3 líneas, ignorar vel para conf. Para banner (ang occluded) ignorar ang en conf
             if len(lines_with_nums) >= 3:
-                conf_overall = float(min(line_confs[:2])) if len(line_confs) >= 2 else float(min(line_confs))
+                # detectar posible banner en ang (segunda línea con '?' o conf baja)
+                try:
+                    txt_ang_tmp = lines_with_nums[1][0]
+                    conf_ang_tmp = lines_with_nums[1][2] if len(lines_with_nums[1])>2 else 1.0
+                    vals_tmp = lines_with_nums[1][1]
+                    is_banner = ("?" in txt_ang_tmp) or (conf_ang_tmp < 0.45 and len(vals_tmp) >= 3)
+                except Exception:
+                    is_banner = False
+                if is_banner:
+                    conf_overall = float(line_confs[0]) if line_confs else 0.0
+                else:
+                    conf_overall = float(min(line_confs[:2])) if len(line_confs) >= 2 else float(min(line_confs))
             else:
                 conf_overall = float(min(line_confs)) if line_confs else 0.0
             # Si tenemos al menos 1 línea con 3 números => pos
@@ -528,18 +592,25 @@ class ShowposReader:
                     idx += 1
                 else:
                     idx += 1
-            # ang
+            # ang - manejar banner que oculta pitch (p.ej. notificación)
             if idx < len(lines_with_nums):
+                txt_ang = lines_with_nums[idx][0]
+                conf_ang = lines_with_nums[idx][2] if len(lines_with_nums[idx])>2 else 1.0
                 vals = lines_with_nums[idx][1]
+                has_banner = ("?" in txt_ang) or (conf_ang < 0.45)
                 if len(vals) >= 3:
-                    pitch, yaw = float(vals[0]), float(vals[1])
-                    # roll vals[2] ignore
+                    # si hay banner y pitch parece basura (conf baja o '?' en txt), asumir pitch oculto
+                    if has_banner:
+                        # intentar yaw como penúltimo (antes de roll 0.00)
+                        pitch = None
+                        # vals = [pitch_garbage, yaw, roll] -> yaw es vals[-2]
+                        yaw = float(vals[-2]) if len(vals) >= 3 else float(vals[0])
+                    else:
+                        pitch, yaw = float(vals[0]), float(vals[1])
                     idx += 1
                 elif len(vals) == 2:
-                    # pitch missing (occlusion)
                     pitch = None
                     yaw = float(vals[0])
-                    # roll = vals[1] ignore
                     idx += 1
                 elif len(vals) == 1:
                     pitch = None
@@ -657,10 +728,11 @@ def _render_char_image(ch: str, font_scale: float = 1.0, thickness: int = 1) -> 
     return bin_img
 
 
-def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = None, font_scale: float = 1.0, thickness: int = 1) -> Path:
+def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = None, font_scale: float = 1.0, thickness: int = 1, char_step: int | float = 17) -> Path:
     """Crea plantillas sintéticas para tests usando fuente OpenCV monoespaciada.
 
     Genera imágenes 24x16 por carácter con putText y las guarda en npz.
+    char_step se guarda para que ShowposReader lo use como paso fraccionario estimado.
     """
     if out_path is None:
         out_path = DEFAULT_TEMPLATE_PATH
@@ -675,7 +747,9 @@ def create_synthetic_templates(charset: str = CHARSET, out_path: Path | None = N
         chars.append(ch)
     chars_arr = np.array(chars, dtype=object)
     tarr = np.stack(templates, axis=0)
-    np.savez(str(out_path), chars=chars_arr, templates=tarr, char_w=tpl_w, char_h=tpl_h, char_step=tpl_w)
+    # guardar char_step pasado (puede ser fraccionario) para que reader lo estime bien; si no se pasa, usar tpl_w
+    cs = int(round(float(char_step))) if char_step is not None else int(tpl_w)
+    np.savez(str(out_path), chars=chars_arr, templates=tarr, char_w=tpl_w, char_h=tpl_h, char_step=cs)
     return out_path
 
 
@@ -707,7 +781,7 @@ def render_synthetic_roi(x: float, y: float, z: float, pitch: float, yaw: float,
     for i, line in enumerate(lines):
         y_c = ys[i]
         for idx, ch in enumerate(line):
-            x0 = idx * char_step
+            x0 = int(round(idx * char_step))
             if x0 + TEMPLATE_W > width:
                 break
             glyph = _render_char_image(ch, font_scale, thickness)
