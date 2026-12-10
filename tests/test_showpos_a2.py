@@ -154,8 +154,8 @@ def test_roi_ancho_576_30_chars(tmp_path):
     p = tmp_path / "t.npz"
     create_synthetic_templates(out_path=p, charset=CHARSET, char_step=17)
     reader = ShowposReader(template_path=p)
-    # linea pos de 30 chars: "pos:  -1436.23 -1581.92 -12.34"
-    x, y, z = -1436.23, -1581.92, -12.34
+    # linea pos de 30 chars: "pos:  -1436.23 -1200.00 -12.34" con y dentro de rango A5 [-1300,3300]
+    x, y, z = -1436.23, -1200.00, -12.34
     # render con width 576 (nuevo ROI) debe leer completo
     roi = render_synthetic_roi(x, y, z, 10.0, 20.0, 50.0, bg_type="dark", char_step=17, width=576, height=104)
     r = reader.read(roi)

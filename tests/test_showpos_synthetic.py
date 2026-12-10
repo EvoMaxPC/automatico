@@ -35,12 +35,12 @@ def test_synthetic_200_cases_ge95(tmp_templates):
     ok = 0
     total = 200
     for i in range(total):
-        x = random.uniform(-2000, 2000)
-        y = random.uniform(-2000, 2000)
-        z = random.uniform(0, 100)
+        x = random.uniform(-2000, 1800)
+        y = random.uniform(-1200, 3000)
+        z = random.uniform(-200, 300)
         pitch = random.uniform(-89, 89)
         yaw = random.uniform(-180, 180)
-        vel = random.uniform(0, 400)
+        vel = random.uniform(0, 340)
         bg = random.choice(["dark", "light", "noisy"])
         roi = render_synthetic_roi(x, y, z, pitch, yaw, vel, bg_type=bg, char_step=16)
         r = reader.read(roi)
@@ -79,12 +79,12 @@ def test_corrupta_valid_false(tmp_templates):
 
 def test_parsing_negativos_grandes(tmp_templates):
     reader = ShowposReader(template_path=tmp_templates)
-    roi = render_synthetic_roi(-1999.99, -1700.0, 9999.99, -89.99, 179.99, 0.0, bg_type="dark", char_step=16)
+    roi = render_synthetic_roi(-1999.99, -1200.0, 350.0, -89.99, 179.99, 0.0, bg_type="dark", char_step=16)
     r = reader.read(roi)
     assert r.valid
     assert abs(r.x - (-1999.99)) < 0.02
-    assert abs(r.y - (-1700.0)) < 0.02
-    assert abs(r.z - 9999.99) < 0.02
+    assert abs(r.y - (-1200.0)) < 0.02
+    assert abs(r.z - 350.0) < 0.02
     assert abs(r.pitch - (-89.99)) < 0.02
     assert abs(r.yaw - 179.99) < 0.02
 
