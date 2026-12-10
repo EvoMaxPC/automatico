@@ -641,7 +641,6 @@ def run_agent_loop(
                     pass
             except Exception as exc:
                 logger.debug(f"motion error: {exc}")
-            prev_frame = frame.copy() if hasattr(frame, "copy") else frame
 
             # actualizar ventana para log de stuck_window_frac_actual (runner)
             try:
@@ -969,6 +968,14 @@ def run_agent_loop(
                         print(f"save-raw error: {e}")
                     except Exception:
                         pass
+            # actualizar prev_frame al FINAL del tick (evita comparar frame consigo mismo)
+            try:
+                prev_frame = frame.copy() if hasattr(frame, "copy") else frame
+            except Exception:
+                try:
+                    prev_frame = frame
+                except Exception:
+                    pass
             frame_count += 1
 
             # pequeña pausa para no saturar
