@@ -116,7 +116,7 @@ def run_agent_loop(
                 if not tpl_p.is_absolute():
                     tpl_p = PROJECT_ROOT / tpl_p
                 if tpl_p.exists():
-                    showpos_reader = ShowposReader(template_path=tpl_p, char_step=getattr(cfg.showpos, "char_step", None))
+                    showpos_reader = ShowposReader(template_path=tpl_p, char_step=getattr(cfg.showpos, "char_step", None), pitch_thresh=getattr(cfg.showpos, "pitch_score_thresh", 0.80))
                     showpos_tracker = ShowposTracker()
             except Exception:
                 pass

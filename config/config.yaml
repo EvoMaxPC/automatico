@@ -37,6 +37,7 @@ showpos:
   hz: 5.0
   char_step: null
   template_path: "models/showpos_glyphs.npz"
+  pitch_score_thresh: 0.80
 
 experiment:
   output_dir: "runs"

@@ -325,11 +325,12 @@ def _load_templates(template_path: Path) -> tuple[dict, int, int]:
 class ShowposReader:
     """Lector principal."""
 
-    def __init__(self, template_path: Path | str | None = None, char_step: int | float | None = None, thresh: float = CONF_THRESH):
+    def __init__(self, template_path: Path | str | None = None, char_step: int | float | None = None, thresh: float = CONF_THRESH, pitch_thresh: float = 0.80):
         self.template_path = Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
         self.char_step = char_step
         self._file_char_step: int | float | None = None
         self.thresh = thresh
+        self.pitch_thresh = float(pitch_thresh)
         self.templates, self.tpl_w, self.tpl_h = _load_templates(self.template_path) if self.template_path.exists() else ({}, 16, 24)
         # char_step explícito fija paso, no ancho glifo
         # tpl_w siempre es ancho glifo (16), no paso
@@ -468,6 +469,7 @@ class ShowposReader:
             # reconocer cada línea con paso fraccionario y filtrar por etiqueta/alto
             line_texts = []
             line_confs = []
+            line_scores_list: list[list[float]] = []
             all_scores = []
             for (y0, y1) in lines_raw:
                 alto = y1 - y0
@@ -475,34 +477,24 @@ class ShowposReader:
                 if alto < TEMPLATE_H * 0.6:
                     continue
                 line_bin = bin_img[y0:y1, :]
-                # reconocer línea completa para detectar etiqueta
-                # reconocer etiqueta: intentar con templates actuales, pero si falla (sintético antiguo sin letras),
-                # usar heurística fallback: si la línea tiene altura válida y ancho suficiente, asumir es pos/ang/vel por orden y recortar igual
                 txt_full, _, _ = self._recognize_line_frac(line_bin, step)
                 low = txt_full.strip().lower()
                 is_pos = low.startswith("pos:") or low.startswith("pos")
                 is_ang = low.startswith("ang:") or low.startswith("ang")
                 is_vel = low.startswith("vel:") or low.startswith("vel")
                 has_label = is_pos or is_ang or is_vel
-                # para compatibilidad sintética donde letras no reconocidas ("904?"), considerar has_label si la línea tiene al menos 3 números tras recorte
-                # Dejar pasar si no hay label pero hay números y estamos en modo sintético (ROI ancho 672)
-                # Spec: debe ignorar name/stamina/jump/GameTime - esas o son verdes o cortadas o sin números pos/ang/vel pattern, así que fallback no las incluirá si no tienen 3 números
                 if not has_label:
-                    # fallback: intentar recortar y ver si da números; si no, ignorar
                     x_cut_tmp = int(round(6 * step))
                     if line_bin.shape[1] > x_cut_tmp:
                         tmp_bin = line_bin[:, x_cut_tmp:]
                         tmp_txt, _, _ = self._recognize_line_frac(tmp_bin, step)
                         nums_tmp = re.findall(r"-?\d+(?:\.\d+)?", tmp_txt)
                         if len(nums_tmp) >= 1:
-                            has_label = True  # tratar como candidata
+                            has_label = True
                         else:
                             continue
                     else:
                         continue
-                # recortar etiqueta: dinámico según posición del primer dígito en txt_full
-                # real "pos:  -346.17 ..." -> etiqueta 5-6 chars, sintético "pos: 100.00" -> 5 chars
-                # buscar índice del primer dígito/'-' en txt_full
                 first_digit_idx = -1
                 for k_, ch_ in enumerate(txt_full):
                     if ch_.isdigit() or ch_ in "-.":
@@ -518,6 +510,7 @@ class ShowposReader:
                 txt, conf, scores = self._recognize_line_frac(line_bin, step)
                 line_texts.append(txt)
                 line_confs.append(float(conf))
+                line_scores_list.append(list(scores))
                 all_scores.extend(scores)
             if not line_texts:
                 return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="no etiqueta pos/ang/vel")
@@ -542,12 +535,7 @@ class ShowposReader:
                     except Exception:
                         pass
                 parsed_lines.append(vals)
-            # Filtrar líneas que tienen al menos 1 número; si ninguna, invalid
-            # Intentar mapear: pos= primera con 3 números, ang= segunda con 3, vel= tercera con 1-2
-            # Pero para caso sintético con líneas ordenadas pos,ang,vel, ya están en orden y cada tiene números
-            # Para caso occlusion, ang puede tener 2 números
-            # Estrategia: tomar líneas con números, en orden y, asignar secuencialmente
-            lines_with_nums = [(txt, vals, conf) for txt, vals, conf in zip(line_texts, parsed_lines, line_confs) if vals]
+            lines_with_nums = [(txt, vals, conf, scores) for txt, vals, conf, scores in zip(line_texts, parsed_lines, line_confs, line_scores_list) if vals]
             if not lines_with_nums:
                 return ShowposReading(confidence=min(line_confs) if line_confs else 0, valid=False, t_monotonic=t, raw_text="|".join(line_texts))
             # Asignar
@@ -557,7 +545,7 @@ class ShowposReader:
             # confidence overall solo considera pos y ang líneas (las 2 primeras con números) + vel primer número
             # Si hay 3 líneas, vel_conf se recalcula solo sobre primer número.
             # Simplificar: recalcular vel_conf tomando solo primer número token
-            for i, (txt, vals, conf) in enumerate(lines_with_nums):
+            for i, (txt, vals, conf, *rest) in enumerate(lines_with_nums):
                 if i == 2 and "(" in txt or "?" in txt and len(vals) >= 2:
                     # vel línea con "(240.00)" => segundo número es 240, no vel; confianza de '?' no debe penalizar
                     # Tomar solo scores asociados al primer número (hasta primer espacio tras dígitos)
@@ -594,32 +582,72 @@ class ShowposReader:
                     idx += 1
                 else:
                     idx += 1
-            # ang - manejar banner que oculta pitch (p.ej. notificación)
+            # ang - pitch por puntaje y rango, no por altura (fix 29px cartel naranja)
+            # pitch valido si (a) primer numero con 2 decimales, (b) cada celda score>=pitch_thresh (0.80), (c) valor en [-90,90]
+            # Si primer numero no pasa -> pitch None, yaw es penúltimo (antes de roll 0.00) para tolerar garbage split en múltiples números
+            pitch_reason = ""
             if idx < len(lines_with_nums):
-                txt_ang = lines_with_nums[idx][0]
-                conf_ang = lines_with_nums[idx][2] if len(lines_with_nums[idx])>2 else 1.0
-                vals = lines_with_nums[idx][1]
-                has_banner = ("?" in txt_ang) or (conf_ang < 0.45)
-                if len(vals) >= 3:
-                    # si hay banner y pitch parece basura (conf baja o '?' en txt), asumir pitch oculto
-                    if has_banner:
-                        # intentar yaw como penúltimo (antes de roll 0.00)
-                        pitch = None
-                        # vals = [pitch_garbage, yaw, roll] -> yaw es vals[-2]
-                        yaw = float(vals[-2]) if len(vals) >= 3 else float(vals[0])
+                txt_ang, vals_ang, conf_ang, scores_ang = lines_with_nums[idx]
+                # encontrar primer numero con 2 decimales en txt (posicion 0 = pitch)
+                matches = list(re.finditer(r"-?\d+\.\d{2}", txt_ang))
+                first_match = matches[0] if matches else None
+                pitch_valid = False
+                pitch_val = None
+                if first_match:
+                    s, e = first_match.span()
+                    # si hay banner, el primer match puede estar muy a la derecha (yaw), no es pitch
+                    # heurística: si primer match empieza después de celda 6 (~100px), es yaw, no pitch (pitch tapado)
+                    # usar scores también: pitch tapado tiene scores bajos en primeras celdas
+                    is_first_at_pitch_position = s <= 2  # pitch debe empezar en celda 0-2 (tras "ang: " cortado, pitch en 0)
+                    pitch_scores = scores_ang[s:e] if e <= len(scores_ang) else []
+                    if is_first_at_pitch_position and pitch_scores and all(sc >= self.pitch_thresh for sc in pitch_scores):
+                        try:
+                            v = float(first_match.group())
+                            if -90.0 <= v <= 90.0:
+                                pitch_valid = True
+                                pitch_val = v
+                                pitch_reason = f"pitch {v:.2f} OK scores {[f'{sc:.2f}' for sc in pitch_scores]} >= {self.pitch_thresh} pos={s}"
+                            else:
+                                pitch_reason = f"pitch {v:.2f} fuera de rango [-90,90]"
+                        except Exception:
+                            pitch_reason = "pitch parse error"
+                    elif not is_first_at_pitch_position:
+                        pitch_reason = f"pitch tapado (primer numero en pos {s} no en pitch, es yaw/roll)"
                     else:
-                        pitch, yaw = float(vals[0]), float(vals[1])
-                    idx += 1
-                elif len(vals) == 2:
-                    pitch = None
-                    yaw = float(vals[0])
-                    idx += 1
-                elif len(vals) == 1:
-                    pitch = None
-                    yaw = float(vals[0])
-                    idx += 1
+                        low = [f"{sc:.2f}" for sc in pitch_scores if sc < self.pitch_thresh] if pitch_scores else ["sin scores"]
+                        pitch_reason = f"pitch score bajo {low} < {self.pitch_thresh} en pos {s}"
                 else:
-                    idx += 1
+                    # sin numero con 2 decimales -> pitch tapado (####)
+                    pitch_reason = "pitch no encontrado (tapado #### o sin numero con 2 decimales)"
+                    # también verificar si primeras celdas tienen score bajo como confirmación
+                    first_cell_scores = scores_ang[:6] if len(scores_ang) >= 6 else scores_ang
+                    if first_cell_scores and any(sc < self.pitch_thresh for sc in first_cell_scores):
+                        pitch_reason += f" scores bajos {min(first_cell_scores):.2f}"
+                # decidir pitch/yaw segun pitch_valid
+                if pitch_valid:
+                    pitch = pitch_val
+                    if len(vals_ang) >= 2:
+                        # yaw es segundo numero (o penúltimo si hay garbage split raro pero pitch válido no debería tener split)
+                        yaw = float(vals_ang[1])
+                    else:
+                        yaw = None
+                else:
+                    pitch = None
+                    # cuando pitch tapado, yaw es penúltimo antes de roll 0.00 (tolerante a garbage split)
+                    if len(vals_ang) >= 2:
+                        yaw = float(vals_ang[-2])
+                    elif len(vals_ang) == 1:
+                        yaw = float(vals_ang[0])
+                    else:
+                        yaw = None
+                self._last_pitch_reason = pitch_reason
+                idx += 1
+                if pitch is None:
+                    try:
+                        if len(line_confs) >= 1:
+                            conf_overall = float(line_confs[0])
+                    except Exception:
+                        pass
             # vel
             if idx < len(lines_with_nums):
                 vals = lines_with_nums[idx][1]
@@ -881,7 +909,7 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
         try:
             reading = reader.read(img)
             motivo = "OK" if reading.valid else (reading.raw_text[:120] if reading.raw_text else "sin pos/yaw")
-            # motivo exacto detallado
+            pitch_reason = getattr(reader, "_last_pitch_reason", "")
             if not reading.valid:
                 if not reader.templates:
                     motivo = "sin plantillas"
@@ -891,10 +919,17 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
                     motivo = "yaw None (banner tapa pitch pero yaw debe seguir)"
                 elif reading.confidence < reader.thresh and "?" in (reading.raw_text or ""):
                     motivo = f"confianza {reading.confidence:.2f} < thresh {reader.thresh} con '?'"
+                elif pitch_reason:
+                    motivo = f"{pitch_reason} | {reading.raw_text[:80]}"
                 elif reading.raw_text:
                     motivo = reading.raw_text[:120]
+            else:
+                if pitch_reason:
+                    motivo = f"OK pitch: {pitch_reason}"
             print(f"Lectura final: valid={reading.valid} motivo={motivo}")
             print(f"  pos=({reading.x},{reading.y},{reading.z}) pitch={reading.pitch} yaw={reading.yaw} vel={reading.vel} conf={reading.confidence:.2f}")
+            if pitch_reason:
+                print(f"  pitch decision: {pitch_reason}")
         except Exception as e:
             print(f"Lectura error: {e}")
         # guardar celdas.png contact sheet de todas las celdas
@@ -957,4 +992,3 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
             print(f"celdas.png error: {e}")
     print(f"Out: {out_dir}")
     return reading
-

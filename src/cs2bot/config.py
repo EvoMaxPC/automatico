@@ -98,6 +98,7 @@ class ShowposConfig(BaseModel):
     hz: float = Field(default=5.0, ge=0.1, le=30.0, description="Frecuencia lectura")
     char_step: int | None = Field(default=None, ge=8, le=30, description="Paso fijo px, null=auto")
     template_path: str = Field(default="models/showpos_glyphs.npz", min_length=1)
+    pitch_score_thresh: float = Field(default=0.80, ge=0.0, le=1.0, description="Umbral score por celda para pitch valido (formato y rango [-90,90])")
 
     @field_validator("roi", mode="after")
     @classmethod
