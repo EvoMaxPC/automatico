@@ -3045,6 +3045,18 @@ def dataset_merge(
     typer.echo(f"Merge total {res['total']} -> {output}")
 
 
+@app.command("showpos-debug")
+def showpos_debug(
+    image: Path = typer.Option(..., "--image", help="PNG a debuggear"),
+    out: Path = typer.Option(Path("runs/showpos_debug/out"), "--out", help="Carpeta salida"),
+    template: Path | None = typer.Option(None, "--template", help="Ruta npz"),
+) -> None:
+    """Corre pipeline completo sobre PNG y guarda binarizada/lineas/celdas con logs textuales."""
+    from cs2bot.vision.showpos import debug_showpos_image
+    tpl = template if template else None
+    debug_showpos_image(image, out, template_path=tpl)
+
+
 @app.command("showpos-learn")
 def showpos_learn(
     template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas (default config showpos.template_path)"),

@@ -56,87 +56,134 @@ class ShowposReading:
 
 
 def _binarize_roi(bgr: np.ndarray) -> np.ndarray:
-    """Binariza ROI a 0/255.
+    """Binariza ROI a 0/255. Wrapper simple."""
+    bin_img, _, _ = _binarize_roi_with_info(bgr)
+    return bin_img
 
-    Aisla píxeles casi blancos (texto cl_showpos blanco puro 255,255,255).
-    Fallback adaptivo gaussiano si aislamiento no plausible (<0.2% o >20% área).
+
+def _binarize_roi_with_info(bgr: np.ndarray) -> tuple[np.ndarray, str, dict]:
+    """Binariza ROI a 0/255 con método documentado.
+
+    Estrategia (datos reales Windows 1920x1080):
+    - Texto CS2 es blanco con borde fino oscuro (1px). Sobre pared clara (200,200,200)
+      el blanco puro sigue contrastando, pero anti-aliasing deja borde oscuro que
+      ayuda a separar. Por eso probamos:
+      1) Blanco casi puro: todos los canales >=200 y saturación baja (max-min <=30)
+         y brillo medio >=180. Más permisivo que >=235 para captar texto sobre
+         pared clara donde el fondo también es claro pero no blanco puro.
+         Si % blancos 0.2-20% => plausible.
+      2) Si falla, contraste local: adaptiveThreshold gaussiano 31/C=-5 sobre gris.
+         Detecta texto brillante vs vecindario, útil cuando fondo y texto son
+         ambos claros pero texto tiene borde oscuro que genera contraste local.
+      3) Fallback Otsu.
+    Retorna (bin, método, detalle).
     """
     if bgr is None or bgr.size == 0:
-        return np.zeros((10, 10), dtype=np.uint8)
+        return np.zeros((10, 10), dtype=np.uint8), "vacía", {"pct": 0}
     h, w = bgr.shape[:2]
     total = h * w
+    # 1) blanco casi puro con baja saturación
     try:
         maxc = np.max(bgr, axis=2)
         minc = np.min(bgr, axis=2)
         diff = (maxc.astype(np.int16) - minc.astype(np.int16))
         mean = np.mean(bgr, axis=2)
-        white_mask = (maxc >= 235) & (diff <= 25) & (mean >= 230)
+        # más permisivo que 235/230 para pared clara
+        white_mask = (maxc >= 200) & (diff <= 30) & (mean >= 180)
         cnt = int(np.count_nonzero(white_mask))
+        pct = cnt / total * 100 if total else 0
         if 0.002 * total < cnt < 0.20 * total:
-            return (white_mask.astype(np.uint8) * 255)
+            return (white_mask.astype(np.uint8) * 255), "blanco_casi_puro", {"umbral_max": 200, "diff_max": 30, "mean_min": 180, "pct": pct, "cnt": cnt}
     except Exception:
         pass
-    # En fondo claro uniforme 200, texto blanco puro aún cumple max>=235, pero si
-    # antialiasing deja max <235 para algunos píxeles de borde, cnt puede caer.
-    # Usar adaptativo solo si aislamiento falló.
+    # 2) adaptativo
     try:
         gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        # Si fondo promedio brillante (>180), invertir thr para que texto blanco quede blanco
-        # Adaptive con C negativo detecta texto brillante sobre fondo claro como borde
-        # Usar blockSize 31, C -5
         thr = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
                                     cv2.THRESH_BINARY, 31, -5)
-        # En fondos oscuros, texto es blanco y fondo negro => thr correcto (texto blanco).
-        # En fondos claros, texto blanco sobre gris claro: adaptativo puede dar fondo blanco;
-        # fallback a aislamiento invertido no necesario si aislamiento ya dio algo.
-        return thr
+        cnt2 = int(np.count_nonzero(thr > 127))
+        pct2 = cnt2 / total * 100 if total else 0
+        return thr, "adaptativo_gauss_31_C-5", {"pct": pct2, "cnt": cnt2}
     except Exception:
-        try:
-            gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-            _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-            return thr
-        except Exception:
-            return np.zeros((h, w), dtype=np.uint8)
+        pass
+    try:
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        cnt3 = int(np.count_nonzero(thr > 127))
+        pct3 = cnt3 / total * 100 if total else 0
+        return thr, "otsu", {"pct": pct3, "cnt": cnt3}
+    except Exception:
+        return np.zeros((h, w), dtype=np.uint8), "fallback_cero", {"pct": 0}
 
 
 def estimate_char_step(bin_img: np.ndarray, min_step: int = 12, max_step: int = 22) -> int:
-    """Estima paso fijo por autocorrelación del perfil de columnas.
+    """Compat: retorna entero."""
+    val, _ = estimate_char_step_float(bin_img, min_step, max_step)
+    return int(round(val))
 
-    Perfil = suma blanca por columna. Autocorrelación para lag en [min_step,max_step]
-    da pico en paso del carácter (distancia entre centros de glifos). Para 1080p
-    texto ~16-17 px. Retorna entero.
 
-    Costo: O(W*range) ~ 600*10 => 0.1 ms.
+def estimate_char_step_float(bin_img: np.ndarray, min_step: int = 12, max_step: int = 22) -> tuple[float, float]:
+    """Estima paso fijo fraccionario por autocorrelación.
+
+    Retorna (paso_float_sin_redondear, correlación_máx). Para 1080p ~17.0px
+    (26 chars en 441px). Usa interpolación parabólica alrededor del pico.
     """
     if bin_img is None or bin_img.size == 0:
-        return 16
+        return 16.0, 0.0
     try:
-        # perfil columnas: suma por columna (bin 0/255 -> 0/1)
         col_sum = np.sum(bin_img > 127, axis=0).astype(np.float32)
-        # normalizar
         if float(np.max(col_sum)) == 0:
-            return 16
+            return 16.0, 0.0
         col_sum = col_sum - float(np.mean(col_sum))
+        corrs = {}
         best_lag = 16
         best_corr = -1e9
         for lag in range(min_step, max_step + 1):
-            # correlación
             a = col_sum[:len(col_sum) - lag]
             b = col_sum[lag:]
             corr = float(np.dot(a, b))
+            corrs[lag] = corr
             if corr > best_corr:
                 best_corr = corr
                 best_lag = lag
-        return int(best_lag)
+        # interpolación parabólica con vecinos
+        paso = float(best_lag)
+        try:
+            if best_lag > min_step and best_lag < max_step:
+                c0 = corrs[best_lag - 1]
+                c1 = corrs[best_lag]
+                c2 = corrs[best_lag + 1]
+                denom = (c0 - 2*c1 + c2)
+                if denom != 0:
+                    delta = 0.5 * (c0 - c2) / denom
+                    paso = best_lag + delta
+        except Exception:
+            pass
+        return float(paso), float(best_corr)
     except Exception:
-        return 16
+        return 16.0, 0.0
+
+
+def _find_text_lines_with_info(bin_img: np.ndarray) -> tuple[list[tuple[int, int]], dict]:
+    """Wrapper que retorna líneas + info (thr usado)."""
+    lines = _find_text_lines(bin_img)
+    # calcular thr info para debug
+    try:
+        h, w = bin_img.shape[:2]
+        row_sum = np.sum(bin_img > 127, axis=1).astype(np.float32)
+        thr = w * 0.005
+        thr2 = float(np.max(row_sum)) * 0.15 if row_sum.size else 0
+        thr_used = max(thr, thr2)
+        return lines, {"thr": thr_used, "thr_base": thr, "thr_rel": thr2}
+    except Exception:
+        return lines, {}
 
 
 def _find_text_lines(bin_img: np.ndarray) -> list[tuple[int, int]]:
     """Encuentra líneas de texto por proyección horizontal.
 
     Retorna lista de (y0,y1) ordenadas por y. Cada línea es segmento contiguo
-    donde suma por fila > threshold.
+    donde suma por fila > threshold. Filtra líneas cortadas (<60% plantilla).
     """
     if bin_img is None or bin_img.size == 0:
         return []
@@ -346,28 +393,29 @@ class ShowposReader:
         except Exception:
             return "?", 0.0
 
-    def _recognize_line(self, line_bin: np.ndarray, char_step: int) -> tuple[str, float, list[float]]:
-        """Reconoce línea binaria usando paso fijo, retorna (texto, confianza_min, scores)."""
+    def _recognize_line_frac(self, line_bin: np.ndarray, char_step: float) -> tuple[str, float, list[float]]:
+        """Reconoce con paso fraccionario: x=round(x0+k*paso)."""
         try:
             h, w = line_bin.shape[:2]
             if w < char_step:
                 return "", 0.0, []
-            # número de celdas
-            n_cells = w // char_step
+            # número celdas con paso fraccionario
+            n_cells = int(w / char_step) if char_step else 0
             chars = []
             scores = []
             for i in range(n_cells):
-                x0 = i * char_step
-                x1 = x0 + char_step
+                x0 = int(round(i * char_step))
+                x1 = int(round((i+1) * char_step))
                 if x1 > w:
-                    break
+                    x1 = w
+                if x1 <= x0:
+                    continue
                 cell = line_bin[:, x0:x1]
-                # si altura no coincide con tpl_h, no importa, _match_cell resizea
+                # si ancho fraccionario != tpl_w, _match normaliza igual
                 ch, sc = self._match_cell(cell)
                 chars.append(ch)
                 scores.append(float(sc))
             text = "".join(chars)
-            # confianza: peor score entre celdas con dígito, truncando trailing '?' (ej '(' en vel línea sintética)
             last_digit_idx = -1
             for ii, c in enumerate(chars):
                 if c in "0123456789.-":
@@ -378,13 +426,14 @@ class ShowposReader:
                 non_space_scores = [s for c, s in zip(trimmed_chars, trimmed_scores) if c.strip() != "" and c != "?"]
             else:
                 non_space_scores = [s for c, s in zip(chars, scores) if c.strip() != "" and c != "?"]
-            if not non_space_scores:
-                conf = 0.0
-            else:
-                conf = float(min(non_space_scores)) if non_space_scores else 0.0
+            conf = float(min(non_space_scores)) if non_space_scores else 0.0
             return text, conf, scores
         except Exception:
             return "", 0.0, []
+
+    def _recognize_line(self, line_bin: np.ndarray, char_step: int) -> tuple[str, float, list[float]]:
+        """Compat entero."""
+        return self._recognize_line_frac(line_bin, float(char_step))
 
     def read(self, roi_bgr: np.ndarray | None, t_monotonic: float | None = None) -> ShowposReading:
         """Lee ROI BGR nativo, retorna ShowposReading.
@@ -668,4 +717,152 @@ def render_synthetic_roi(x: float, y: float, z: float, pitch: float, yaw: float,
             roi_slice = bg[y0:y1, x0:x0+TEMPLATE_W]
             roi_slice[mask] = 255
     return bg
+
+
+def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_path: Path | str | None = None) -> ShowposReading:
+    """Pipeline debug sobre PNG: imprime etapas y guarda binarizada/lineas/celdas.
+
+    No requiere juego ni captura. Acepta cualquier recorte que contenga líneas.
+    """
+    import pathlib as _pl
+    out_dir = _pl.Path(out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    image_path = _pl.Path(image_path)
+    img = cv2.imread(str(image_path))
+    if img is None:
+        print(f"ERROR: no se pudo leer {image_path}")
+        return ShowposReading(valid=False, raw_text="no image")
+    h, w = img.shape[:2]
+    print(f"Imagen: {image_path} tamaño {w}x{h} (h={h} w={w} canales={img.shape[2] if len(img.shape)>2 else 1})")
+    # binarización con info
+    bin_img, method, info = _binarize_roi_with_info(img)
+    pct = info.get("pct", 0)
+    cnt = info.get("cnt", 0)
+    print(f"Binarización: método={method} umbral={info} % blancos={pct:.2f}% ({cnt} px)")
+    # guardar binarizada
+    cv2.imwrite(str(out_dir / "binarizada.png"), bin_img)
+    print(f"Guardado binarizada.png {bin_img.shape}")
+    # líneas
+    lines, linfo = _find_text_lines_with_info(bin_img)
+    print(f"Líneas detectadas: {len(lines)} thr={linfo.get('thr',0):.1f} (base {linfo.get('thr_base',0):.1f} rel {linfo.get('thr_rel',0):.1f})")
+    for i, (y0, y1) in enumerate(lines):
+        alto = y1 - y0
+        print(f"  línea {i}: y0={y0} y1={y1} alto={alto} ({alto/TEMPLATE_H*100:.0f}% plantilla)")
+    # char_step fraccionario
+    paso_f, corr = estimate_char_step_float(bin_img)
+    paso_i = int(round(paso_f))
+    print(f"char_step estimado: {paso_f:.2f} (sin redondear, corr={corr:.1f}) redondeado={paso_i}")
+    # celdas contact sheet
+    # guardar lineas.png con cajas
+    lineas_vis = img.copy()
+    for (y0, y1) in lines:
+        cv2.rectangle(lineas_vis, (0, y0), (w-1, y1), (0, 255, 0), 1)
+        cv2.putText(lineas_vis, f"{y0}-{y1}", (5, y0+12), cv2.FONT_HERSHEY_PLAIN, 0.8, (0, 255, 0), 1)
+    cv2.imwrite(str(out_dir / "lineas.png"), lineas_vis)
+    print(f"Guardado lineas.png")
+    # reader si existe
+    tpl_path = _pl.Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
+    reader = None
+    if tpl_path.exists():
+        try:
+            reader = ShowposReader(template_path=tpl_path)
+            print(f"Plantillas: {tpl_path} {len(reader.templates)} chars paso={reader.tpl_w}")
+        except Exception as e:
+            print(f"Plantillas error: {e}")
+            reader = None
+    else:
+        print(f"Sin npz {tpl_path}: solo segmentación, no OCR")
+    # celdas y texto crudo
+    reading = ShowposReading(valid=False)
+    if reader and reader.templates:
+        # para cada línea, mostrar celdas y texto con scores
+        all_celdas = []
+        for li, (y0, y1) in enumerate(lines):
+            line_bin = bin_img[y0:y1, :]
+            # no recortar label aquí: debug muestra tal cual
+            # usar paso fraccionario si disponible, sino int
+            step = paso_f if paso_f else float(paso_i)
+            # número celdas con paso fraccionario: w/step
+            n_cells = int(round(w / step)) if step else w // paso_i
+            # pero limitar a line_bin ancho
+            n_cells_line = int(line_bin.shape[1] / step) if step else 0
+            print(f"  Línea {li} celdas={n_cells_line} paso={step:.2f} ancho={line_bin.shape[1]}")
+            txt, conf, scores = reader._recognize_line_frac(line_bin, step) if hasattr(reader, "_recognize_line_frac") else reader._recognize_line(line_bin, int(round(step)))
+            print(f"    texto crudo: '{txt}' conf={conf:.2f}")
+            for ci, (ch, sc) in enumerate(zip(txt, scores)):
+                print(f"      celda {ci}: '{ch}' score={sc:.3f}")
+            all_celdas.append((line_bin, step, txt))
+        # lectura final sobre imagen completa
+        try:
+            reading = reader.read(img)
+            print(f"Lectura final: valid={reading.valid} motivo={'OK' if reading.valid else reading.raw_text[:80]}")
+            print(f"  pos=({reading.x},{reading.y},{reading.z}) pitch={reading.pitch} yaw={reading.yaw} vel={reading.vel} conf={reading.confidence:.2f}")
+            if not reading.valid:
+                # motivo exacto
+                if not reader.templates:
+                    print("  Motivo inválida: sin plantillas")
+                elif reading.x is None or reading.y is None or reading.z is None:
+                    print("  Motivo inválida: pos incompleta (línea cortada o label no reconocida)")
+                elif reading.yaw is None:
+                    print("  Motivo inválida: yaw None (banner tapa pitch pero yaw debe seguir)")
+                elif reading.confidence < reader.thresh:
+                    print(f"  Motivo inválida: confianza {reading.confidence:.2f} < thresh {reader.thresh}")
+                else:
+                    print(f"  Motivo inválida: {reading.raw_text}")
+        except Exception as e:
+            print(f"Lectura error: {e}")
+        # guardar celdas.png contact sheet de todas las celdas
+        try:
+            # crear sheet con celdas de todas las líneas
+            max_cells = max([int(lb.shape[1]/ (paso_f or paso_i)) for lb,_ in [(bin_img[y0:y1,:], paso_f) for y0,y1 in lines]] ) if lines else 0
+            cols = 12
+            rows = len(lines)
+            sheet_h = rows * (TEMPLATE_H + 8) + 10
+            sheet_w = max_cells * (TEMPLATE_W + 2) + 10
+            sheet = np.ones((sheet_h, sheet_w, 3), dtype=np.uint8) * 40
+            for li, (y0,y1) in enumerate(lines):
+                lb = bin_img[y0:y1,:]
+                step = paso_f or paso_i
+                nc = int(lb.shape[1]/step) if step else 0
+                for ci in range(min(nc, max_cells)):
+                    x0 = int(round(ci*step))
+                    x1 = int(round((ci+1)*step))
+                    if x1 > lb.shape[1]:
+                        x1 = lb.shape[1]
+                    cell = lb[:, x0:x1]
+                    # resize a TEMPLATE para sheet
+                    norm = _normalize_glyph(cell, TEMPLATE_H, TEMPLATE_W)
+                    y_off = 5 + li*(TEMPLATE_H+8)
+                    x_off = 5 + ci*(TEMPLATE_W+2)
+                    sheet[y_off:y_off+TEMPLATE_H, x_off:x_off+TEMPLATE_W] = cv2.cvtColor(norm, cv2.COLOR_GRAY2BGR)
+            cv2.imwrite(str(out_dir / "celdas.png"), sheet)
+            print(f"Guardado celdas.png {sheet.shape}")
+        except Exception as e:
+            print(f"celdas.png error: {e}")
+    else:
+        # sin plantillas: solo guardar celdas.png con recortes crudos
+        try:
+            if lines:
+                step = paso_f or float(paso_i or 16)
+                max_cells = max(int(lb.shape[1]/step) for lb in [bin_img[y0:y1,:] for y0,y1 in lines]) if lines else 0
+                cols = max_cells
+                rows = len(lines)
+                sheet_h = rows * (TEMPLATE_H+8) + 10
+                sheet_w = cols * (TEMPLATE_W+2) + 10
+                sheet = np.ones((sheet_h, sheet_w, 3), dtype=np.uint8)*40
+                for li,(y0,y1) in enumerate(lines):
+                    lb = bin_img[y0:y1,:]
+                    nc = int(lb.shape[1]/step) if step else 0
+                    for ci in range(min(nc, cols)):
+                        x0 = int(round(ci*step)); x1 = int(round((ci+1)*step))
+                        cell = lb[:, x0:x1] if x1<=lb.shape[1] else lb[:, x0:]
+                        norm = _normalize_glyph(cell, TEMPLATE_H, TEMPLATE_W) if cell.size else np.zeros((TEMPLATE_H,TEMPLATE_W),dtype=np.uint8)
+                        y_off = 5 + li*(TEMPLATE_H+8); x_off = 5 + ci*(TEMPLATE_W+2)
+                        sheet[y_off:y_off+TEMPLATE_H, x_off:x_off+TEMPLATE_W] = cv2.cvtColor(norm, cv2.COLOR_GRAY2BGR)
+                cv2.imwrite(str(out_dir / "celdas.png"), sheet)
+                print(f"Guardado celdas.png (sin OCR) {sheet.shape}")
+        except Exception as e:
+            print(f"celdas.png error: {e}")
+    print(f"Out: {out_dir}")
+    return reading
 
