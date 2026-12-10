@@ -598,7 +598,8 @@ class ShowposReader:
                     # si hay banner, el primer match puede estar muy a la derecha (yaw), no es pitch
                     # heurística: si primer match empieza después de celda 6 (~100px), es yaw, no pitch (pitch tapado)
                     # usar scores también: pitch tapado tiene scores bajos en primeras celdas
-                    is_first_at_pitch_position = s <= 2  # pitch debe empezar en celda 0-2 (tras "ang: " cortado, pitch en 0)
+                    # pitch debe empezar en 0 y haber al menos 3 números (pitch+yaw+roll); 2 números => pitch tapado
+                    is_first_at_pitch_position = s <= 2 and len(vals_ang) >= 3
                     pitch_scores = scores_ang[s:e] if e <= len(scores_ang) else []
                     if is_first_at_pitch_position and pitch_scores and all(sc >= self.pitch_thresh for sc in pitch_scores):
                         try:
