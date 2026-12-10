@@ -149,7 +149,7 @@ class ScreenCapture:
         """Captura ROI en resolución nativa (mss grab region).
 
         roi fraccional [x0,y0,x1,y1] -> región monitor nativa, sin resize.
-        Costo: mss solo captura región pequeña ~672x151 @1080p.
+        Costo: mss solo captura región pequeña ~576x104 @1080p (ROI 0.30 ancho).
         No medible en sandbox (sin monitor), estimado ~2-5 ms.
         Con showpos_hz 5.0 => 10-25 ms/s. Frame agente ~156 ms @6.4 FPS => ~6-16% de 1 frame por segundo, <5% del segundo total.
         """
