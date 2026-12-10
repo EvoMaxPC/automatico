@@ -36,7 +36,7 @@ from cs2bot.config import PROJECT_ROOT
 DEFAULT_ROI = [0.0, 0.236, 0.30, 0.332]  # solo pos/ang/vel verificado geometría 255-359 y 0-575 @1080p (ancho 576, 30 chars con negativos mide ~540px)
 DEFAULT_HZ = 5.0
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "models" / "showpos_glyphs.npz"
-CHARSET = "0123456789.- posangvel:namstijuGmeTo():"  # dígitos + etiquetas pos/ang/vel + filtradas + parentesis/colon
+CHARSET = "0123456789.- posangvel:namstijuGeTo():"  # dígitos + etiquetas pos/ang/vel + filtradas + parentesis/colon (m duplicado eliminado, Gme->Ge)
 # Nota: incluye letras para detectar etiqueta por OCR, no por posición fija
 TEMPLATE_H = 24
 TEMPLATE_W = 16
