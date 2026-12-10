@@ -3045,6 +3045,199 @@ def dataset_merge(
     typer.echo(f"Merge total {res['total']} -> {output}")
 
 
+@app.command("showpos-learn")
+def showpos_learn(
+    template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas (default config showpos.template_path)"),
+    duration: int = typer.Option(20, "--duration", help="Segundos de captura"),
+) -> None:
+    """Interactivo 20s countdown 6s ~5Hz, segmenta, agrupa por distancia, PNG contacto numerado runs/showpos/, prompt utf-8 por grupo, guarda models/showpos_glyphs.npz, confirma sobrescritura, lista faltantes."""
+    cfg = load_config()
+    tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
+    # confirmar si existe
+    if tpl_path.exists():
+        ans = typer.confirm(f"Plantillas {tpl_path} existe, ¿sobrescribir?", default=False)
+        if not ans:
+            typer.echo("Cancelado.")
+            raise typer.Exit(0)
+    typer.echo("showpos-learn: en 6s capturará el ROI ~5 Hz mientras caminás y girás. ¡Enfocá CS2 con cl_showpos 1!")
+    for i in range(6, 0, -1):
+        typer.echo(f"  {i}...")
+        time.sleep(1)
+    # captura
+    from cs2bot.capture.screen import ScreenCapture
+    cap = ScreenCapture(cfg)
+    frames: list[np.ndarray] = []
+    t_end = time.monotonic() + float(duration)
+    hz = 5.0
+    interval = 1.0 / hz
+    try:
+        while time.monotonic() < t_end:
+            t0 = time.monotonic()
+            try:
+                roi = cap.grab_roi(cfg.showpos.roi)  # type: ignore[attr-defined]
+                frames.append(roi)
+            except Exception as e:
+                typer.echo(f"grab_roi error: {e}", err=True)
+            dt = time.monotonic() - t0
+            sleep_for = interval - dt
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+    finally:
+        try:
+            cap.close()
+        except Exception:
+            pass
+    if not frames:
+        typer.echo("Sin frames capturados.", err=True)
+        raise typer.Exit(1)
+    typer.echo(f"Capturados {len(frames)} frames.")
+    # segmentación básica: binarizar y extraer celdas
+    from cs2bot.vision.showpos import _binarize_roi, _find_text_lines, estimate_char_step, _normalize_glyph, TEMPLATE_H, TEMPLATE_W, CHARSET, DEFAULT_TEMPLATE_PATH
+    import cv2
+    # estimar char_step por autocorrelación sobre primer frame bueno
+    char_step_est = 16
+    try:
+        bin0 = _binarize_roi(frames[0])
+        char_step_est = int(estimate_char_step(bin0))
+    except Exception:
+        pass
+    typer.echo(f"char_step estimado {char_step_est} (guardado en config)")
+    # extraer glifos: para cada frame, encontrar líneas, cortar celdas con contenido
+    all_glyphs: list[np.ndarray] = []
+    for bgr in frames:
+        try:
+            bin_img = _binarize_roi(bgr)
+            lines = _find_text_lines(bin_img)
+            for y0, y1 in lines:
+                line_bin = bin_img[y0:y1, :]
+                x_cut = 5 * char_step_est
+                if line_bin.shape[1] > x_cut + 3 * char_step_est:
+                    line_bin = line_bin[:, x_cut:]
+                w = line_bin.shape[1]
+                n_cells = w // char_step_est
+                for i in range(n_cells):
+                    x0 = i * char_step_est
+                    cell = line_bin[:, x0:x0+char_step_est]
+                    if cell.size == 0:
+                        continue
+                    # filtrar vacías
+                    if int(np.count_nonzero(cell > 127)) < 3:
+                        continue
+                    # normalizar a TEMPLATE
+                    norm = _normalize_glyph(cell, TEMPLATE_H, TEMPLATE_W)
+                    all_glyphs.append(norm)
+        except Exception:
+            continue
+    if not all_glyphs:
+        typer.echo("No se extrajeron glifos.", err=True)
+        raise typer.Exit(1)
+    # agrupar por distancia euclídea normalizada (simple)
+    # calcular dist entre glifos aplanados
+    glyphs_arr = [g.flatten().astype(np.float32) / 255.0 for g in all_glyphs]
+    groups: list[list[int]] = []
+    group_reps: list[np.ndarray] = []
+    thresh = 0.25
+    for idx, g in enumerate(glyphs_arr):
+        assigned = False
+        for gi, rep in enumerate(group_reps):
+            dist = float(np.linalg.norm(g - rep))
+            if dist < thresh:
+                groups[gi].append(idx)
+                assigned = True
+                break
+        if not assigned:
+            groups.append([idx])
+            group_reps.append(g)
+    typer.echo(f"Grupos {len(groups)} de {len(all_glyphs)} glifos.")
+    # contacto PNG numerado
+    out_dir = PROJECT_ROOT / cfg.experiment.output_dir / "showpos"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    # crear hoja contacto
+    cols = 10
+    rows = (len(groups) + cols - 1) // cols
+    if rows == 0:
+        rows = 1
+    cell_h, cell_w = TEMPLATE_H + 10, TEMPLATE_W + 10
+    sheet_h = rows * cell_h + 20
+    sheet_w = cols * cell_w + 20
+    sheet = np.ones((sheet_h, sheet_w, 3), dtype=np.uint8) * 30
+    for gi, gidxs in enumerate(groups):
+        r = gi // cols
+        c = gi % cols
+        y0 = 10 + r * cell_h
+        x0 = 10 + c * cell_w
+        # usar representante
+        rep_idx = groups[gi][0]
+        glyph = all_glyphs[rep_idx]
+        # glyph es 0/255
+        glyph_bgr = cv2.cvtColor(glyph, cv2.COLOR_GRAY2BGR)
+        sheet[y0:y0+TEMPLATE_H, x0:x0+TEMPLATE_W] = glyph_bgr
+        cv2.putText(sheet, str(gi), (x0, y0 + TEMPLATE_H + 8), cv2.FONT_HERSHEY_PLAIN, 0.7, (255, 255, 255), 1)
+    contact_path = out_dir / f"contact_sheet_{int(time.time())}.png"
+    cv2.imwrite(str(contact_path), sheet)
+    typer.echo(f"Contacto {contact_path}")
+    # prompt por grupo utf-8
+    import pathlib
+    templates: dict[str, list[np.ndarray]] = {}
+    for gi in range(len(groups)):
+        # mostrar grupo
+        typer.echo(f"Grupo {gi} ({len(groups[gi])} ej) -> caracter? (Enter/? descarta)")
+        try:
+            ans = input(f"[{gi}] caracter: ").strip()
+        except Exception:
+            ans = ""
+        # utf-8
+        if not ans or ans == "?" or ans.lower() == "s":
+            continue
+        ch = ans[0]
+        # normalizar
+        rep_idx = groups[gi][0]
+        glyph = all_glyphs[rep_idx]
+        if ch not in templates:
+            templates[ch] = []
+        templates[ch].append(glyph)
+    if not templates:
+        typer.echo("Sin etiquetas, no se guardó.", err=True)
+        raise typer.Exit(0)
+    # promediar por char
+    chars = []
+    tpls = []
+    for ch, glyphs in templates.items():
+        # promedio simple -> binarizar
+        avg = np.mean(np.stack(glyphs, axis=0).astype(np.float32), axis=0)
+        _, bin_avg = cv2.threshold(avg.astype(np.uint8), 127, 255, cv2.THRESH_BINARY)
+        chars.append(ch)
+        tpls.append(bin_avg)
+    # asegurar CHARSET completitud: listar faltantes
+    missing = [c for c in CHARSET if c not in chars and c != " "]
+    if missing:
+        typer.echo(f"Faltan: {missing} (recomendado capturar más)")
+    # incluir espacio
+    if " " not in chars:
+        chars.append(" ")
+        tpls.append(np.zeros((TEMPLATE_H, TEMPLATE_W), dtype=np.uint8))
+    chars_arr = np.array(chars, dtype=object)
+    tarr = np.stack(tpls, axis=0)
+    tpl_path.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(str(tpl_path), chars=chars_arr, templates=tarr, char_w=TEMPLATE_W, char_h=TEMPLATE_H, char_step=char_step_est)
+    typer.echo(f"Guardado {tpl_path} {len(chars)} glifos char_step={char_step_est}")
+    # actualizar config char_step
+    try:
+        cfg_path = Path(cfg.experiment.output_dir).parent / "config" / "config.yaml" if False else PROJECT_ROOT / "config" / "config.yaml"
+        # buscar config real
+        cfg_path = DEFAULT_CONFIG_PATH
+        data = yaml.safe_load(cfg_path.read_text(encoding="utf-8"))
+        if "showpos" not in data:
+            data["showpos"] = {}
+        data["showpos"]["char_step"] = int(char_step_est)
+        cfg_path.write_text(yaml.safe_dump(data, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        typer.echo(f"Config actualizado {cfg_path} showpos.char_step={char_step_est}")
+    except Exception as e:
+        typer.echo(f"No se pudo actualizar config: {e}", err=True)
+
+
+
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()
