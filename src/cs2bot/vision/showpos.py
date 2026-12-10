@@ -842,49 +842,58 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
     if tpl_path.exists():
         try:
             reader = ShowposReader(template_path=tpl_path)
-            print(f"Plantillas: {tpl_path} {len(reader.templates)} chars paso={reader.tpl_w}")
+            # contar variantes totales
+            tot_vars = sum(len(v) if isinstance(v, list) else 1 for v in reader.templates.values()) if reader.templates else 0
+            print(f"Plantillas: {tpl_path} {len(reader.templates)} chars {tot_vars} variantes paso={reader.tpl_w} file_step={reader._file_char_step}")
         except Exception as e:
             print(f"Plantillas error: {e}")
             reader = None
     else:
-        print(f"Sin npz {tpl_path}: solo segmentación, no OCR")
+        print(f"Sin npz {tpl_path}: solo segmentacion, no OCR")
     # celdas y texto crudo
     reading = ShowposReading(valid=False)
     if reader and reader.templates:
-        # para cada línea, mostrar celdas y texto con scores
-        all_celdas = []
+        # para cada linea, mostrar celdas y texto con scores, etiquetada pos/ang/vel/otra
         for li, (y0, y1) in enumerate(lines):
             line_bin = bin_img[y0:y1, :]
-            # no recortar label aquí: debug muestra tal cual
-            # usar paso fraccionario si disponible, sino int
             step = paso_f if paso_f else float(paso_i)
-            # número celdas con paso fraccionario: w/step
-            n_cells = int(round(w / step)) if step else w // paso_i
-            # pero limitar a line_bin ancho
             n_cells_line = int(line_bin.shape[1] / step) if step else 0
-            print(f"  Línea {li} celdas={n_cells_line} paso={step:.2f} ancho={line_bin.shape[1]}")
+            alto = y1 - y0
+            # etiqueta por OCR (si no hay OCR, fallback por posicion y)
             txt, conf, scores = reader._recognize_line_frac(line_bin, step) if hasattr(reader, "_recognize_line_frac") else reader._recognize_line(line_bin, int(round(step)))
+            low = txt.strip().lower()
+            is_pos = low.startswith("pos:") or low.startswith("pos")
+            is_ang = low.startswith("ang:") or low.startswith("ang")
+            is_vel = low.startswith("vel:") or low.startswith("vel")
+            label = "pos" if is_pos else "ang" if is_ang else "vel" if is_vel else "otra"
+            # ignorar name/stamina/jump/GameTime -> otra
+            if "name" in low or "stamina" in low or "jump" in low or "gametime" in low:
+                label = "otra (name/stamina/jump/GameTime ignorada)"
+            # ang alta por cartel (29px) no descartar
+            if label == "ang" and alto > TEMPLATE_H * 1.2:
+                label += f" (alta {alto}px por cartel, no descartada)"
+            print(f"  Linea {li} [{label}] y0={y0} y1={y1} alto={alto} ({alto/TEMPLATE_H*100:.0f}%) celdas={n_cells_line} paso={step:.2f} ancho={line_bin.shape[1]}")
             print(f"    texto crudo: '{txt}' conf={conf:.2f}")
             for ci, (ch, sc) in enumerate(zip(txt, scores)):
                 print(f"      celda {ci}: '{ch}' score={sc:.3f}")
-            all_celdas.append((line_bin, step, txt))
         # lectura final sobre imagen completa
         try:
             reading = reader.read(img)
-            print(f"Lectura final: valid={reading.valid} motivo={'OK' if reading.valid else reading.raw_text[:80]}")
-            print(f"  pos=({reading.x},{reading.y},{reading.z}) pitch={reading.pitch} yaw={reading.yaw} vel={reading.vel} conf={reading.confidence:.2f}")
+            motivo = "OK" if reading.valid else (reading.raw_text[:120] if reading.raw_text else "sin pos/yaw")
+            # motivo exacto detallado
             if not reading.valid:
-                # motivo exacto
                 if not reader.templates:
-                    print("  Motivo inválida: sin plantillas")
+                    motivo = "sin plantillas"
                 elif reading.x is None or reading.y is None or reading.z is None:
-                    print("  Motivo inválida: pos incompleta (línea cortada o label no reconocida)")
+                    motivo = "pos incompleta (linea cortada o label no reconocida)"
                 elif reading.yaw is None:
-                    print("  Motivo inválida: yaw None (banner tapa pitch pero yaw debe seguir)")
-                elif reading.confidence < reader.thresh:
-                    print(f"  Motivo inválida: confianza {reading.confidence:.2f} < thresh {reader.thresh}")
-                else:
-                    print(f"  Motivo inválida: {reading.raw_text}")
+                    motivo = "yaw None (banner tapa pitch pero yaw debe seguir)"
+                elif reading.confidence < reader.thresh and "?" in (reading.raw_text or ""):
+                    motivo = f"confianza {reading.confidence:.2f} < thresh {reader.thresh} con '?'"
+                elif reading.raw_text:
+                    motivo = reading.raw_text[:120]
+            print(f"Lectura final: valid={reading.valid} motivo={motivo}")
+            print(f"  pos=({reading.x},{reading.y},{reading.z}) pitch={reading.pitch} yaw={reading.yaw} vel={reading.vel} conf={reading.confidence:.2f}")
         except Exception as e:
             print(f"Lectura error: {e}")
         # guardar celdas.png contact sheet de todas las celdas
@@ -916,7 +925,13 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
         except Exception as e:
             print(f"celdas.png error: {e}")
     else:
-        # sin plantillas: solo guardar celdas.png con recortes crudos
+        # sin plantillas: imprimir celdas esperadas por linea y guardar celdas.png
+        for li, (y0, y1) in enumerate(lines):
+            alto = y1 - y0
+            step = paso_f or float(paso_i or 16)
+            line_w = w  # ancho imagen
+            n_expected = int(line_w / step) if step else 0
+            print(f"  Linea {li} y0={y0} y1={y1} alto={alto} ({alto/TEMPLATE_H*100:.0f}%) celdas esperadas={n_expected} paso={step:.2f} ancho={line_w} (sin npz, sin OCR)")
         try:
             if lines:
                 step = paso_f or float(paso_i or 16)
