@@ -3236,6 +3236,93 @@ def showpos_learn(
         typer.echo(f"No se pudo actualizar config: {e}", err=True)
 
 
+@app.command("showpos-probe")
+def showpos_probe(
+    template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas"),
+    seconds: int = typer.Option(15, "--seconds", help="Segundos"),
+) -> None:
+    """Lee showpos a showpos_hz e imprime líneas, guarda PNGs de válidas/inválidas. No envía teclas."""
+    cfg = load_config()
+    tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
+    if not tpl_path.exists():
+        typer.secho(f"Falta plantillas {tpl_path}. Generá con: python -m cs2bot.main showpos-learn", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    typer.echo("showpos-probe: en 6s leerá a showpos_hz. ¡Enfocá CS2 con cl_showpos 1! No envía teclas/mouse.")
+    for i in range(6, 0, -1):
+        typer.echo(f"  {i}...")
+        time.sleep(1)
+    from cs2bot.vision.showpos import ShowposReader
+    from cs2bot.capture.screen import ScreenCapture
+    reader = ShowposReader(template_path=tpl_path, char_step=cfg.showpos.char_step)
+    cap = ScreenCapture(cfg)
+    t_end = time.monotonic() + float(seconds)
+    hz = float(cfg.showpos.hz)
+    interval = 1.0 / hz if hz > 0 else 0.2
+    valid_n = 0
+    total = 0
+    confs: list[float] = []
+    # buffers PNGs
+    invalid_saves: list[tuple[np.ndarray, str]] = []
+    valid_saves: list[tuple[np.ndarray, str]] = []
+    typer.echo("t x y z pitch yaw vel confidence valid")
+    try:
+        while time.monotonic() < t_end:
+            t0 = time.monotonic()
+            try:
+                roi = cap.grab_roi(cfg.showpos.roi)
+            except Exception as e:
+                typer.echo(f"grab_roi error {e}", err=True)
+                time.sleep(interval)
+                continue
+            r = reader.read(roi, t_monotonic=t0)
+            total += 1
+            confs.append(float(r.confidence))
+            if r.valid:
+                valid_n += 1
+            # imprimir
+            x = f"{r.x:.2f}" if r.x is not None else "null"
+            y = f"{r.y:.2f}" if r.y is not None else "null"
+            z = f"{r.z:.2f}" if r.z is not None else "null"
+            pit = f"{r.pitch:.2f}" if r.pitch is not None else "null"
+            yaw = f"{r.yaw:.2f}" if r.yaw is not None else "null"
+            vel = f"{r.vel:.2f}" if r.vel is not None else "null"
+            typer.echo(f"{t0:.2f} {x} {y} {z} {pit} {yaw} {vel} {r.confidence:.2f} {r.valid}")
+            # guardar PNGs (hasta 10 inválidas +5 válidas)
+            if not r.valid and len(invalid_saves) < 10:
+                invalid_saves.append((roi.copy(), f"{r.confidence:.2f} valid={r.valid} {r.raw_text[:40]}"))
+            elif r.valid and len(valid_saves) < 5:
+                valid_saves.append((roi.copy(), f"{r.confidence:.2f} {r.raw_text[:40]}"))
+            dt = time.monotonic() - t0
+            sleep_for = interval - dt
+            if sleep_for > 0:
+                time.sleep(sleep_for)
+    finally:
+        try:
+            cap.close()
+        except Exception:
+            pass
+    pct = (valid_n / total * 100) if total else 0
+    typer.echo(f"Validas {valid_n}/{total} {pct:.1f}%")
+    if confs:
+        typer.echo(f"Conf rango {min(confs):.2f}-{max(confs):.2f}")
+    # guardar PNGs
+    out_dir = PROJECT_ROOT / cfg.experiment.output_dir / "showpos"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    for i, (img, txt) in enumerate(invalid_saves):
+        p = out_dir / f"probe_invalid_{i}_{int(time.time())}.png"
+        try:
+            cv2.putText(img, txt, (5, 15), cv2.FONT_HERSHEY_PLAIN, 0.8, (0, 0, 255), 1)
+            cv2.imwrite(str(p), img)
+        except Exception:
+            pass
+    for i, (img, txt) in enumerate(valid_saves):
+        p = out_dir / f"probe_valid_{i}_{int(time.time())}.png"
+        try:
+            cv2.putText(img, txt, (5, 15), cv2.FONT_HERSHEY_PLAIN, 0.8, (0, 255, 0), 1)
+            cv2.imwrite(str(p), img)
+        except Exception:
+            pass
+    typer.echo(f"PNGs en {out_dir}")
 
 
 def main() -> None:
