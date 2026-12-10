@@ -99,6 +99,15 @@ class ShowposConfig(BaseModel):
     char_step: int | None = Field(default=None, ge=8, le=30, description="Paso fijo px, null=auto")
     template_path: str = Field(default="models/showpos_glyphs.npz", min_length=1)
     pitch_score_thresh: float = Field(default=0.80, ge=0.0, le=1.0, description="Umbral score por celda para pitch valido (formato y rango [-90,90])")
+    score_thresh: float = Field(default=0.80, ge=0.0, le=1.0, description="Umbral mínimo score por celda para lectura válida (confianza honesta)")
+    pos_x_range: list[float] = Field(default=[-2400.0, 1900.0], description="Rango válido para x")
+    pos_y_range: list[float] = Field(default=[-1300.0, 3300.0], description="Rango válido para y")
+    pos_z_range: list[float] = Field(default=[-300.0, 400.0], description="Rango válido para z")
+    pitch_range: list[float] = Field(default=[-90.0, 90.0])
+    yaw_range: list[float] = Field(default=[-180.0, 180.0])
+    vel_range: list[float] = Field(default=[0.0, 350.0])
+    max_jump_speed: float = Field(default=300.0, gt=0, description="Velocidad máxima u/s para validar salto")
+    jump_margin: float = Field(default=100.0, ge=0, description="Margen adicional para salto máximo")
 
     @field_validator("roi", mode="after")
     @classmethod

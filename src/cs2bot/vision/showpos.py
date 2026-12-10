@@ -40,8 +40,9 @@ CHARSET = "0123456789.- posangvel:namstijuGeTo():"  # dígitos + etiquetas pos/a
 # Nota: incluye letras para detectar etiqueta por OCR, no por posición fija
 TEMPLATE_H = 24
 TEMPLATE_W = 16
-CONF_THRESH = 0.55  # mínimo para considerar celda válida
-JUMP_THRESH = 400.0  # unidades pos
+CONF_THRESH = 0.80  # mínimo para considerar celda válida (A5: honesta, default 0.80)
+STRICT_NUM_RE = re.compile(r"^-?\d+\.\d{2}$")
+JUMP_THRESH = 400.0  # unidades pos (compat, usar ShowposConfig max_jump_speed*dt+margin)
 
 
 @dataclass
@@ -65,56 +66,52 @@ def _binarize_roi(bgr: np.ndarray) -> np.ndarray:
 
 
 def _binarize_roi_with_info(bgr: np.ndarray) -> tuple[np.ndarray, str, dict]:
-    """Binariza ROI a 0/255 con método documentado.
+    """Binariza ROI a 0/255 con método robusto a color y fondo claro (A5).
 
-    Estrategia (datos reales Windows 1920x1080):
-    - Texto CS2 es blanco con borde fino oscuro (1px). Sobre pared clara (200,200,200)
-      el blanco puro sigue contrastando, pero anti-aliasing deja borde oscuro que
-      ayuda a separar. Por eso probamos:
-      1) Blanco casi puro: todos los canales >=200 y saturación baja (max-min <=30)
-         y brillo medio >=180. Más permisivo que >=235 para captar texto sobre
-         pared clara donde el fondo también es claro pero no blanco puro.
-         Si % blancos 0.2-20% => plausible.
-      2) Si falla, contraste local: adaptiveThreshold gaussiano 31/C=-5 sobre gris.
-         Detecta texto brillante vs vecindario, útil cuando fondo y texto son
-         ambos claros pero texto tiene borde oscuro que genera contraste local.
-      3) Fallback Otsu.
+    Estrategia (A5):
+    - Canal mínimo min(R,G,B) + umbral para que cartel celeste (alta B, baja R) y
+      naranja (alta R, baja B) no pasen como blanco. Texto showpos es blanco puro
+      (R~G~B~255), min alto; carteles tienen min bajo.
+    - Umbral adaptativo local cuando fondo es claro (blanco >25% con umbral global).
     Retorna (bin, método, detalle).
     """
     if bgr is None or bgr.size == 0:
         return np.zeros((10, 10), dtype=np.uint8), "vacía", {"pct": 0}
     h, w = bgr.shape[:2]
     total = h * w
-    # 1) blanco casi puro con baja saturación
+    # 1) canal mínimo min(R,G,B) >=200 + brillo medio >=180 => blanco puro (no celeste/naranja)
     try:
-        maxc = np.max(bgr, axis=2)
         minc = np.min(bgr, axis=2)
-        diff = (maxc.astype(np.int16) - minc.astype(np.int16))
         mean = np.mean(bgr, axis=2)
-        # más permisivo que 235/230 para pared clara
-        white_mask = (maxc >= 200) & (diff <= 30) & (mean >= 180)
+        white_mask = (minc >= 200) & (mean >= 180)
         cnt = int(np.count_nonzero(white_mask))
         pct = cnt / total * 100 if total else 0
-        if 0.002 * total < cnt < 0.20 * total:
-            return (white_mask.astype(np.uint8) * 255), "blanco_casi_puro", {"umbral_max": 200, "diff_max": 30, "mean_min": 180, "pct": pct, "cnt": cnt}
+        # si fondo claro >25%, no usar global (pasar a adaptativo)
+        if 0.002 * total < cnt < 0.25 * total:
+            return (white_mask.astype(np.uint8) * 255), "min_channel_200", {"minc_min": 200, "mean_min": 180, "pct": pct, "cnt": cnt}
+        # si pct >25%, fondo claro: usar adaptativo local
+        if pct >= 25.0:
+            raise ValueError("fondo claro, usar adaptativo")
+    except ValueError:
+        pass
     except Exception:
         pass
-    # 2) adaptativo
+    # 2) adaptativo sobre minc para fondo claro
     try:
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        thr = cv2.adaptiveThreshold(gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
+        minc_gray = np.min(bgr, axis=2).astype(np.uint8)
+        thr = cv2.adaptiveThreshold(minc_gray, 255, cv2.ADAPTIVE_THRESH_GAUSSIAN_C,
                                     cv2.THRESH_BINARY, 31, -5)
         cnt2 = int(np.count_nonzero(thr > 127))
         pct2 = cnt2 / total * 100 if total else 0
-        return thr, "adaptativo_gauss_31_C-5", {"pct": pct2, "cnt": cnt2}
+        return thr, "adaptativo_minc_31_C-5", {"pct": pct2, "cnt": cnt2}
     except Exception:
         pass
     try:
-        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
-        _, thr = cv2.threshold(gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
+        minc_gray = np.min(bgr, axis=2).astype(np.uint8)
+        _, thr = cv2.threshold(minc_gray, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU)
         cnt3 = int(np.count_nonzero(thr > 127))
         pct3 = cnt3 / total * 100 if total else 0
-        return thr, "otsu", {"pct": pct3, "cnt": cnt3}
+        return thr, "otsu_minc", {"pct": pct3, "cnt": cnt3}
     except Exception:
         return np.zeros((h, w), dtype=np.uint8), "fallback_cero", {"pct": 0}
 
@@ -322,14 +319,48 @@ def _load_templates(template_path: Path) -> tuple[dict, int, int]:
         return {}, 16, 24
 
 
+def _strict_number_valid(token: str, scores_slice: list[float], thresh: float) -> tuple[bool, str]:
+    """Valida token contra STRICT_NUM_RE y scores >= thresh, sin reconstruir."""
+    if not token:
+        return False, "token vacío"
+    if "?" in token:
+        return False, f"'?' en token '{token}'"
+    if not STRICT_NUM_RE.match(token):
+        return False, f"formato inválido '{token}' no es -?\\d+\\.\\d{{2}}"
+    if not scores_slice:
+        return False, "sin scores"
+    if any(s < thresh for s in scores_slice):
+        low = [f"{s:.2f}" for s in scores_slice if s < thresh]
+        return False, f"score bajo {low} < {thresh} en '{token}'"
+    return True, "OK"
+
+
+def _check_sign_cell(token: str, s: int, txt: str, scores: list[float], thresh: float) -> tuple[bool, str]:
+    """Verifica celda de signo: si token lleva '-', ya validado; si no, verifica celda previa no ambigua."""
+    # signo forma parte del token; si token es positivo, la celda anterior (si existe) no debe ser ambigua
+    if token.startswith("-"):
+        # signo ya incluido en scores, ningún check extra
+        return True, ""
+    if s > 0:
+        prev_ch = txt[s-1] if s-1 < len(txt) else " "
+        prev_sc = scores[s-1] if s-1 < len(scores) else 1.0
+        # si hay tinta ambigua en celda previa (no espacio claro), podría ser '-' perdido
+        if prev_ch == "?" or (prev_ch.strip() != "" and prev_sc < thresh):
+            return False, f"celda signo ambigua prev_ch='{prev_ch}' score={prev_sc:.2f} < {thresh}"
+        if prev_ch == "-" and prev_sc < thresh:
+            return False, f"signo '-' con score bajo {prev_sc:.2f}"
+    return True, ""
+
+
 class ShowposReader:
     """Lector principal."""
 
-    def __init__(self, template_path: Path | str | None = None, char_step: int | float | None = None, thresh: float = CONF_THRESH, pitch_thresh: float = 0.80):
+    def __init__(self, template_path: Path | str | None = None, char_step: int | float | None = None, thresh: float = CONF_THRESH, pitch_thresh: float = 0.80, score_thresh: float | None = None):
         self.template_path = Path(template_path) if template_path else DEFAULT_TEMPLATE_PATH
         self.char_step = char_step
         self._file_char_step: int | float | None = None
-        self.thresh = thresh
+        # A5: thresh honesto 0.80; pitch_thresh separado para compat pero por defecto igual
+        self.thresh = float(score_thresh if score_thresh is not None else thresh)
         self.pitch_thresh = float(pitch_thresh)
         self.templates, self.tpl_w, self.tpl_h = _load_templates(self.template_path) if self.template_path.exists() else ({}, 16, 24)
         # char_step explícito fija paso, no ancho glifo
@@ -495,19 +526,15 @@ class ShowposReader:
                             continue
                     else:
                         continue
-                first_digit_idx = -1
-                for k_, ch_ in enumerate(txt_full):
-                    if ch_.isdigit() or ch_ in "-.":
-                        first_digit_idx = k_
-                        break
-                if first_digit_idx >= 0:
-                    x_cut = first_digit_idx * step
-                else:
-                    x_cut = 6 * step
-                if line_bin.shape[1] > x_cut + 3 * step:
-                    x_cut_i = int(round(x_cut))
-                    line_bin = line_bin[:, x_cut_i:]
-                txt, conf, scores = self._recognize_line_frac(line_bin, step)
+                # A5: no recortar, usar txt_full directo para parser estricto (con etiqueta)
+                txt, conf, scores = txt_full, 0.0, []
+                # recalcular conf honesta como min de scores no-espacio (para compat)
+                try:
+                    # scores de txt_full ya vienen de _recognize_line_frac arriba? necesitamos recapturar
+                    # txt_full se obtuvo, pero scores no; rehacer para tener scores
+                    txt, conf, scores = self._recognize_line_frac(line_bin, step)
+                except Exception:
+                    txt, conf, scores = txt_full, 0.0, []
                 line_texts.append(txt)
                 line_confs.append(float(conf))
                 line_scores_list.append(list(scores))
@@ -524,178 +551,250 @@ class ShowposReader:
             # si filtrado vació todo, usar raw para motivo
             # Ahora line_texts tiene textos de líneas detectadas en orden y
             # Necesitamos asignar pos/ang/vel por contenido
-            # Parse numbers de cada línea
-            parsed_lines: list[list[float]] = []
-            for txt in line_texts:
-                nums = re.findall(r"-?\d+(?:\.\d+)?", txt)
-                vals = []
-                for n in nums:
-                    try:
-                        vals.append(float(n))
-                    except Exception:
-                        pass
-                parsed_lines.append(vals)
-            lines_with_nums = [(txt, vals, conf, scores) for txt, vals, conf, scores in zip(line_texts, parsed_lines, line_confs, line_scores_list) if vals]
-            if not lines_with_nums:
-                return ShowposReading(confidence=min(line_confs) if line_confs else 0, valid=False, t_monotonic=t, raw_text="|".join(line_texts))
-            # Asignar
+            # A5 PARSER ESTRICTO: cada número debe ser -?\d+\.\d{2} con scores >= thresh, sin '?' ni reconstrucción
+            # Si no hay 3 líneas detectadas, sin lectura
+            if len(line_texts) < 3:
+                return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text="sin lectura (solo %d líneas)" % len(line_texts))
+            # Helper para extraer tokens con spans y validar
+            def _extract_tokens(txt: str, scores: list[float]):
+                toks = []
+                for m in re.finditer(r"\S+", txt):
+                    tok = m.group()
+                    s, e = m.span()
+                    sc = scores[s:e] if e <= len(scores) else []
+                    toks.append((tok, s, e, sc))
+                return toks
+
+            # Inicializar campos y debug info
             x = y = z = pitch = yaw = vel = None
-            # Para vel línea, '(' y contenido tras él no deben penalizar confianza:
-            # truncar vel línea a primer número (vel) si tiene '('
-            # confidence overall solo considera pos y ang líneas (las 2 primeras con números) + vel primer número
-            # Si hay 3 líneas, vel_conf se recalcula solo sobre primer número.
-            # Simplificar: recalcular vel_conf tomando solo primer número token
-            for i, (txt, vals, conf, *rest) in enumerate(lines_with_nums):
-                if i == 2 and "(" in txt or "?" in txt and len(vals) >= 2:
-                    # vel línea con "(240.00)" => segundo número es 240, no vel; confianza de '?' no debe penalizar
-                    # Tomar solo scores asociados al primer número (hasta primer espacio tras dígitos)
-                    # Para simplificar, no cambiar line_confs, pero conf_overall ignorará vel si tiene '('
-                    pass
-            # conf overall: min de pos y ang (primeras 2), y vel solo si no tiene '('
-            # Si solo hay 3 líneas, ignorar vel para conf. Para banner (ang occluded) ignorar ang en conf
-            if len(lines_with_nums) >= 3:
-                # detectar posible banner en ang (segunda línea con '?' o conf baja)
-                try:
-                    txt_ang_tmp = lines_with_nums[1][0]
-                    conf_ang_tmp = lines_with_nums[1][2] if len(lines_with_nums[1])>2 else 1.0
-                    vals_tmp = lines_with_nums[1][1]
-                    is_banner = ("?" in txt_ang_tmp) or (conf_ang_tmp < 0.45 and len(vals_tmp) >= 3)
-                except Exception:
-                    is_banner = False
-                if is_banner:
-                    conf_overall = float(line_confs[0]) if line_confs else 0.0
+            field_debug: dict = {}
+            all_field_mins: list[float] = []
+
+            # ---- POS (línea 0) ----
+            pos_reasons = []
+            if len(line_texts) >= 1:
+                txt0 = line_texts[0]
+                sc0 = line_scores_list[0] if len(line_scores_list) > 0 else []
+                toks0 = _extract_tokens(txt0, sc0)
+                # filtrar tokens que son números candidatos (deben ser 3)
+                # Si línea fue recortada, toks0 ya son números sin label
+                num_toks0 = [t for t in toks0 if t[0] not in ("pos:", "pos", "vel:", "vel", "ang:", "ang")]
+                # pero si recorte quitó label, todos son números; si no, primero es label
+                if toks0 and toks0[0][0].lower().startswith("pos"):
+                    num_toks0 = toks0[1:]
+                if len(num_toks0) < 3:
+                    pos_reasons.append(f"pos espera 3 números, hay {len(num_toks0)} toks={toks0}")
                 else:
-                    conf_overall = float(min(line_confs[:2])) if len(line_confs) >= 2 else float(min(line_confs))
-            else:
-                conf_overall = float(min(line_confs)) if line_confs else 0.0
-            # Si tenemos al menos 1 línea con 3 números => pos
-            idx = 0
-            # pos
-            if idx < len(lines_with_nums):
-                vals = lines_with_nums[idx][1]
-                if len(vals) >= 3:
-                    x, y, z = float(vals[0]), float(vals[1]), float(vals[2])
-                    idx += 1
-                elif len(vals) == 2:
-                    # pos incompleta? considerar invalido
-                    # no avanzar? tratar como pos fallida
-                    idx += 1
-                else:
-                    idx += 1
-            # ang - pitch por puntaje y rango, no por altura (fix 29px cartel naranja)
-            # pitch valido si (a) primer numero con 2 decimales, (b) cada celda score>=pitch_thresh (0.80), (c) valor en [-90,90]
-            # Si primer numero no pasa -> pitch None, yaw es penúltimo (antes de roll 0.00) para tolerar garbage split en múltiples números
+                    for idx_f, name in enumerate(["x", "y", "z"]):
+                        tok, s, e, sc = num_toks0[idx_f]
+                        ok, reason = _strict_number_valid(tok, sc, self.thresh)
+                        if ok:
+                            ok2, reason2 = _check_sign_cell(tok, s, txt0, sc0, self.thresh)
+                            if not ok2:
+                                ok = False
+                                reason = reason2
+                        if ok:
+                            val = float(tok)
+                            if name == "x":
+                                x = val
+                            elif name == "y":
+                                y = val
+                            elif name == "z":
+                                z = val
+                            mn = float(min(sc)) if sc else 0.0
+                            all_field_mins.append(mn)
+                            field_debug[name] = {"raw": tok, "val": val, "min_score": mn, "reason": "OK"}
+                        else:
+                            field_debug[name] = {"raw": tok, "val": None, "min_score": float(min(sc)) if sc else 0.0, "reason": reason}
+                            pos_reasons.append(f"{name} '{tok}' rechazado: {reason}")
+            # pos válida solo si x,y,z los tres válidos
+            if x is None or y is None or z is None:
+                # marcar pos como no válida, no asignar parcial
+                if pos_reasons:
+                    field_debug["pos_reason"] = "; ".join(pos_reasons)
+
+            # ---- ANG (línea 1): pitch, yaw, roll(ignorado) ----
             pitch_reason = ""
-            if idx < len(lines_with_nums):
-                txt_ang, vals_ang, conf_ang, scores_ang = lines_with_nums[idx]
-                # encontrar primer numero con 2 decimales en txt (posicion 0 = pitch)
-                matches = list(re.finditer(r"-?\d+\.\d{2}", txt_ang))
-                first_match = matches[0] if matches else None
-                pitch_valid = False
-                pitch_val = None
-                if first_match:
-                    s, e = first_match.span()
-                    # si hay banner, el primer match puede estar muy a la derecha (yaw), no es pitch
-                    # heurística: si primer match empieza después de celda 6 (~100px), es yaw, no pitch (pitch tapado)
-                    # usar scores también: pitch tapado tiene scores bajos en primeras celdas
-                    # pitch debe empezar en 0 y haber al menos 3 números (pitch+yaw+roll); 2 números => pitch tapado
-                    is_first_at_pitch_position = s <= 2 and len(vals_ang) >= 3
-                    pitch_scores = scores_ang[s:e] if e <= len(scores_ang) else []
-                    if is_first_at_pitch_position and pitch_scores and all(sc >= self.pitch_thresh for sc in pitch_scores):
-                        try:
-                            v = float(first_match.group())
-                            if -90.0 <= v <= 90.0:
-                                pitch_valid = True
-                                pitch_val = v
-                                pitch_reason = f"pitch {v:.2f} OK scores {[f'{sc:.2f}' for sc in pitch_scores]} >= {self.pitch_thresh} pos={s}"
-                            else:
-                                pitch_reason = f"pitch {v:.2f} fuera de rango [-90,90]"
-                        except Exception:
-                            pitch_reason = "pitch parse error"
-                    elif not is_first_at_pitch_position:
-                        pitch_reason = f"pitch tapado (primer numero en pos {s} no en pitch, es yaw/roll)"
-                    else:
-                        low = [f"{sc:.2f}" for sc in pitch_scores if sc < self.pitch_thresh] if pitch_scores else ["sin scores"]
-                        pitch_reason = f"pitch score bajo {low} < {self.pitch_thresh} en pos {s}"
+            yaw_reason = ""
+            if len(line_texts) >= 2:
+                txt1 = line_texts[1]
+                sc1 = line_scores_list[1] if len(line_scores_list) > 1 else []
+                toks1 = _extract_tokens(txt1, sc1)
+                if toks1 and toks1[0][0].lower().startswith("ang"):
+                    toks1 = toks1[1:]
+                # ang debe tener al menos 2 números (pitch y yaw), ideal 3 con roll
+                if len(toks1) < 2:
+                    pitch_reason = f"ang espera >=2 números, hay {len(toks1)}"
+                    yaw_reason = pitch_reason
+                    field_debug["pitch"] = {"raw": txt1, "val": None, "min_score": 0.0, "reason": pitch_reason}
+                    field_debug["yaw"] = {"raw": txt1, "val": None, "min_score": 0.0, "reason": yaw_reason}
                 else:
-                    # sin numero con 2 decimales -> pitch tapado (####)
-                    pitch_reason = "pitch no encontrado (tapado #### o sin numero con 2 decimales)"
-                    # también verificar si primeras celdas tienen score bajo como confirmación
-                    first_cell_scores = scores_ang[:6] if len(scores_ang) >= 6 else scores_ang
-                    if first_cell_scores and any(sc < self.pitch_thresh for sc in first_cell_scores):
-                        pitch_reason += f" scores bajos {min(first_cell_scores):.2f}"
-                # decidir pitch/yaw segun pitch_valid
-                if pitch_valid:
-                    pitch = pitch_val
-                    if len(vals_ang) >= 2:
-                        # yaw es segundo numero (o penúltimo si hay garbage split raro pero pitch válido no debería tener split)
-                        yaw = float(vals_ang[1])
+                    # Detectar pitch tapado por gap: si primer número empieza lejos (>8), es yaw, no pitch
+                    # "ang: 10.50 45.00" -> pitch en s≈5, "ang:       45.00 0.00" -> yaw en s≈12
+                    tok_p, s_p, e_p, sc_p = toks1[0]
+                    pitch_missing_by_gap = s_p > 8 and len(toks1) == 2
+                    if pitch_missing_by_gap:
+                        ok_p, reason_p = False, f"pitch tapado gap s={s_p} >8, token '{tok_p}' es yaw"
+                        pitch = None
+                        field_debug["pitch"] = {"raw": tok_p, "val": None, "min_score": float(min(sc_p)) if sc_p else 0.0, "reason": reason_p}
+                        pitch_reason = reason_p
                     else:
-                        yaw = None
+                        ok_p, reason_p = _strict_number_valid(tok_p, sc_p, self.thresh)
+                        if ok_p:
+                            ok2, reason2 = _check_sign_cell(tok_p, s_p, txt1, sc1, self.thresh)
+                            if not ok2:
+                                ok_p = False
+                                reason_p = reason2
+                        if ok_p:
+                            v = float(tok_p)
+                            pitch = v
+                            mn_p = float(min(sc_p)) if sc_p else 0.0
+                            all_field_mins.append(mn_p)
+                            field_debug["pitch"] = {"raw": tok_p, "val": v, "min_score": mn_p, "reason": "OK"}
+                            pitch_reason = f"pitch {v:.2f} OK min_score {mn_p:.2f}"
+                        else:
+                            field_debug["pitch"] = {"raw": tok_p, "val": None, "min_score": float(min(sc_p)) if sc_p else 0.0, "reason": reason_p}
+                            pitch_reason = f"pitch '{tok_p}' rechazado: {reason_p}"
+                            pitch = None
+                    yaw_idx = 1
+                    if pitch is None:
+                        # si pitch None por gap o por score, yaw es primer token si solo hay 2, sino segundo
+                        if pitch_missing_by_gap:
+                            yaw_idx = 0
+                        else:
+                            yaw_idx = 0 if len(toks1) == 2 else 1
+                    if yaw_idx < len(toks1):
+                        tok_y, s_y, e_y, sc_y = toks1[yaw_idx]
+                        ok_y, reason_y = _strict_number_valid(tok_y, sc_y, self.thresh)
+                        if ok_y:
+                            ok2, reason2 = _check_sign_cell(tok_y, s_y, txt1, sc1, self.thresh)
+                            if not ok2:
+                                ok_y = False
+                                reason_y = reason2
+                        if ok_y:
+                            v_y = float(tok_y)
+                            yaw = v_y
+                            mn_y = float(min(sc_y)) if sc_y else 0.0
+                            all_field_mins.append(mn_y)
+                            field_debug["yaw"] = {"raw": tok_y, "val": v_y, "min_score": mn_y, "reason": "OK"}
+                            yaw_reason = f"yaw {v_y:.2f} OK"
+                        else:
+                            field_debug["yaw"] = {"raw": tok_y, "val": None, "min_score": float(min(sc_y)) if sc_y else 0.0, "reason": reason_y}
+                            yaw_reason = f"yaw '{tok_y}' rechazado: {reason_y}"
+                            yaw = None
+                    else:
+                        field_debug["yaw"] = {"raw": "", "val": None, "min_score": 0.0, "reason": "sin token yaw"}
+                        yaw_reason = "sin token yaw"
+                self._last_pitch_reason = pitch_reason if pitch is None else f"OK {pitch_reason}"
+            # ---- VEL (línea 2) ----
+            vel_reason = ""
+            if len(line_texts) >= 3:
+                txt2 = line_texts[2]
+                sc2 = line_scores_list[2] if len(line_scores_list) > 2 else []
+                toks2 = _extract_tokens(txt2, sc2)
+                if toks2 and toks2[0][0].lower().startswith("vel"):
+                    toks2 = toks2[1:]
+                if not toks2:
+                    vel_reason = "vel sin tokens"
+                    field_debug["vel"] = {"raw": txt2, "val": None, "min_score": 0.0, "reason": vel_reason}
                 else:
-                    pitch = None
-                    # cuando pitch tapado, yaw es penúltimo antes de roll 0.00 (tolerante a garbage split)
-                    if len(vals_ang) >= 2:
-                        yaw = float(vals_ang[-2])
-                    elif len(vals_ang) == 1:
-                        yaw = float(vals_ang[0])
+                    tok_v, s_v, e_v, sc_v = toks2[0]
+                    # ignorar '(' contenido: token vel es primero antes de '('; si token contiene '(', recortar
+                    if "(" in tok_v:
+                        tok_v = tok_v.split("(")[0]
+                        # ajustar scores slice truncado
+                        e_v = s_v + len(tok_v)
+                        sc_v = sc2[s_v:e_v] if e_v <= len(sc2) else sc_v
+                    ok_v, reason_v = _strict_number_valid(tok_v, sc_v, self.thresh)
+                    if ok_v:
+                        ok2, reason2 = _check_sign_cell(tok_v, s_v, txt2, sc2, self.thresh)
+                        if not ok2:
+                            ok_v = False
+                            reason_v = reason2
+                    if ok_v:
+                        v_v = float(tok_v)
+                        vel = v_v
+                        mn_v = float(min(sc_v)) if sc_v else 0.0
+                        all_field_mins.append(mn_v)
+                        field_debug["vel"] = {"raw": tok_v, "val": v_v, "min_score": mn_v, "reason": "OK"}
+                        vel_reason = f"vel {v_v:.2f} OK"
                     else:
-                        yaw = None
-                self._last_pitch_reason = pitch_reason
-                idx += 1
-                if pitch is None:
-                    try:
-                        if len(line_confs) >= 1:
-                            conf_overall = float(line_confs[0])
-                    except Exception:
-                        pass
-            # vel
-            if idx < len(lines_with_nums):
-                vals = lines_with_nums[idx][1]
-                if len(vals) >= 1:
-                    vel = float(vals[0])
-                idx += 1
-            else:
-                # si solo hay 2 líneas (ang faltó por occlusion total), vel podría ser segunda línea con 1 número
-                # ya manejado
-                pass
-            # Si tenemos solo 2 lines_with_nums y segunda tiene 1 número, puede ser vel, pero ang faltó: yaw quedaría None
-            # Manejar caso pos+vel sin ang: si ang yaw None y tenemos vel, ya está
+                        field_debug["vel"] = {"raw": tok_v, "val": None, "min_score": float(min(sc_v)) if sc_v else 0.0, "reason": reason_v}
+                        vel_reason = f"vel '{tok_v}' rechazado: {reason_v}"
+                        vel = None
+
+            # Guardar debug para showpos-debug
+            self._last_field_debug = field_debug
+            self._last_pitch_reason = pitch_reason
+
             raw = "|".join(line_texts)
-            # validación rangos
+            # CONFIANZA HONESTA: mínimo de scores usados, no promedio
+            conf_overall = float(min(all_field_mins)) if all_field_mins else 0.0
+            # PLAUSIBILIDAD rangos (configurables, default A5)
+            # Leer rangos de config si existen, sino defaults A5
+            try:
+                # intentar leer de ShowposConfig si fue pasado (no tenemos cfg aquí, usar defaults)
+                x_range = [-2400.0, 1900.0]
+                y_range = [-1300.0, 3300.0]
+                z_range = [-300.0, 400.0]
+                p_range = [-90.0, 90.0]
+                y_range_yaw = [-180.0, 180.0]
+                v_range = [0.0, 350.0]
+                # si ShowposReader fue creado con config, podríamos tener atributos extra; por ahora defaults A5
+            except Exception:
+                x_range, y_range, z_range, p_range, y_range_yaw, v_range = [-2400,1900], [-1300,3300], [-300,400], [-90,90], [-180,180], [0,350]
+
             valid = True
+            reasons_invalid = []
             if x is None or y is None or z is None:
                 valid = False
+                reasons_invalid.append("pos incompleta (requiere x,y,z válidos)")
+            else:
+                if not (x_range[0] <= x <= x_range[1]):
+                    valid = False
+                    reasons_invalid.append(f"x {x:.2f} fuera de rango {x_range}")
+                if not (y_range[0] <= y <= y_range[1]):
+                    valid = False
+                    reasons_invalid.append(f"y {y:.2f} fuera de rango {y_range}")
+                if not (z_range[0] <= z <= z_range[1]):
+                    valid = False
+                    reasons_invalid.append(f"z {z:.2f} fuera de rango {z_range}")
             if yaw is None:
                 valid = False
+                reasons_invalid.append("yaw None")
             else:
-                if not (-180.0 <= yaw <= 180.0):
+                if not (y_range_yaw[0] <= yaw <= y_range_yaw[1]):
                     valid = False
-            if pitch is not None and not (-90.0 <= pitch <= 90.0):
+                    reasons_invalid.append(f"yaw {yaw:.2f} fuera de rango {y_range_yaw}")
+            if pitch is not None and not (p_range[0] <= pitch <= p_range[1]):
                 valid = False
-            if vel is not None and vel < 0:
+                reasons_invalid.append(f"pitch {pitch:.2f} fuera de rango {p_range}")
+            if vel is not None:
+                if not (v_range[0] <= vel <= v_range[1]):
+                    valid = False
+                    reasons_invalid.append(f"vel {vel:.2f} fuera de rango {v_range}")
+            # confianza honesta: si algún campo usado tiene min_score < thresh, valid=False
+            if all_field_mins and min(all_field_mins) < self.thresh:
                 valid = False
-            # confianza baja: ignorar si todos los scores disponibles son 1.0 (espacios) excepto dígitos bien reconocidos
-            # thresh se aplica solo si hay al menos un '?' (desconocido) en reconocimiento; digitos sintéticos tienen 0.25-0.48 IoU
-            # para sintético, conf_overall puede ser 0.25 y aun así lectura correcta
-            # por eso solo aplicar thresh si conf_overall es muy bajo (<0.15) o si hay '?' en líneas
-            has_unknown = any("?" in txt for txt in line_texts)
-            if has_unknown and conf_overall < self.thresh:
+                reasons_invalid.append(f"confianza honesta min {min(all_field_mins):.2f} < thresh {self.thresh}")
+            elif conf_overall < self.thresh:
                 valid = False
-            elif conf_overall < 0.10:
-                valid = False
-            # si algún campo crítico None, valid False pero no inventamos
-            # pitch puede ser None y valid False, pero yaw sigue presente (no inventado)
+                reasons_invalid.append(f"conf_overall {conf_overall:.2f} < thresh {self.thresh}")
+
+            # guardar motivo
+            self._last_valid_reasons = reasons_invalid
             return ShowposReading(x=x, y=y, z=z, pitch=pitch, yaw=yaw, vel=vel, confidence=float(conf_overall), valid=bool(valid), t_monotonic=t, raw_text=raw)
         except Exception as e:
             return ShowposReading(confidence=0.0, valid=False, t_monotonic=t, raw_text=f"exc {e}")
 
 
 class ShowposTracker:
-    """Filtra saltos de pos >400 salvo respawn."""
+    """Filtra saltos imposibles según dt (max 300 u/s + margen) salvo respawn."""
 
-    def __init__(self, jump_thresh: float = JUMP_THRESH):
+    def __init__(self, jump_thresh: float = JUMP_THRESH, max_speed: float = 300.0, jump_margin: float = 100.0):
         self.jump_thresh = float(jump_thresh)
+        self.max_speed = float(max_speed)
+        self.jump_margin = float(jump_margin)
         self.last: ShowposReading | None = None
         self.last_alive: bool | None = None
 
@@ -717,7 +816,16 @@ class ShowposTracker:
                 if reading.z is not None and self.last.z is not None:
                     dz = float(reading.z) - float(self.last.z)
                 dist = math.sqrt(dx*dx + dy*dy + dz*dz)
-                if dist > self.jump_thresh:
+                # salto máximo según dt: 300 u/s + margen; si dt no disponible usar jump_thresh
+                try:
+                    dt = float(reading.t_monotonic - self.last.t_monotonic) if self.last is not None and self.last.t_monotonic is not None else 1.0
+                    if dt <= 0:
+                        dt = 0.1
+                    max_jump = self.max_speed * dt + self.jump_margin
+                    limit = max(max_jump, self.jump_thresh) if self.jump_thresh else max_jump
+                except Exception:
+                    limit = self.jump_thresh
+                if dist > limit:
                     # descartar: marcar inválido pero no actualizar historial
                     reading.valid = False
                     # no inventar: dejar valores pero valid False
@@ -909,17 +1017,17 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
         # lectura final sobre imagen completa
         try:
             reading = reader.read(img)
-            motivo = "OK" if reading.valid else (reading.raw_text[:120] if reading.raw_text else "sin pos/yaw")
+            motivo = "OK" if reading.valid else (reading.raw_text[:120] if reading.raw_text else "sin lectura")
             pitch_reason = getattr(reader, "_last_pitch_reason", "")
+            field_debug = getattr(reader, "_last_field_debug", {})
+            valid_reasons = getattr(reader, "_last_valid_reasons", [])
             if not reading.valid:
                 if not reader.templates:
                     motivo = "sin plantillas"
-                elif reading.x is None or reading.y is None or reading.z is None:
-                    motivo = "pos incompleta (linea cortada o label no reconocida)"
-                elif reading.yaw is None:
-                    motivo = "yaw None (banner tapa pitch pero yaw debe seguir)"
-                elif reading.confidence < reader.thresh and "?" in (reading.raw_text or ""):
-                    motivo = f"confianza {reading.confidence:.2f} < thresh {reader.thresh} con '?'"
+                elif "sin lectura" in reading.raw_text:
+                    motivo = reading.raw_text
+                elif valid_reasons:
+                    motivo = "; ".join(valid_reasons)
                 elif pitch_reason:
                     motivo = f"{pitch_reason} | {reading.raw_text[:80]}"
                 elif reading.raw_text:
@@ -931,6 +1039,15 @@ def debug_showpos_image(image_path: Path | str, out_dir: Path | str, template_pa
             print(f"  pos=({reading.x},{reading.y},{reading.z}) pitch={reading.pitch} yaw={reading.yaw} vel={reading.vel} conf={reading.confidence:.2f}")
             if pitch_reason:
                 print(f"  pitch decision: {pitch_reason}")
+            # A5: por campo imprimir texto crudo, valor, score mínimo, motivo rechazo
+            if field_debug:
+                print("  Detalle por campo (texto crudo | valor | score mínimo | motivo):")
+                for fld in ["x", "y", "z", "pitch", "yaw", "vel"]:
+                    info = field_debug.get(fld)
+                    if info:
+                        print(f"    {fld}: raw='{info.get('raw')}' val={info.get('val')} min_score={info.get('min_score'):.3f} motivo={info.get('reason')}")
+                if valid_reasons:
+                    print(f"  Motivos invalid: {valid_reasons}")
         except Exception as e:
             print(f"Lectura error: {e}")
         # guardar celdas.png contact sheet de todas las celdas
