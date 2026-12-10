@@ -3091,6 +3091,7 @@ def showpos_debug(
 def showpos_learn(
     template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas (default config showpos.template_path)"),
     duration: int = typer.Option(20, "--duration", help="Segundos de captura"),
+    wait_s: float = typer.Option(90.0, "--wait-s", help="Segundos esperando ventana CS2"),
 ) -> None:
     """Interactivo 20s countdown 6s ~5Hz, segmenta, agrupa por distancia, PNG contacto numerado runs/showpos/, prompt utf-8 por grupo, guarda models/showpos_glyphs.npz, confirma sobrescritura, lista faltantes.
 
@@ -3099,10 +3100,10 @@ def showpos_learn(
     """
     cfg = load_config()
     tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
-    # verificar ventana CS2 (hasta 90s)
-    fg = _wait_for_cs2_window(90)
+    # verificar ventana CS2 (hasta wait_s)
+    fg = _wait_for_cs2_window(wait_s)
     if fg is None:
-        typer.secho(f"Ventana no es CS2 (timeout 90s), título actual: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
+        typer.secho(f"Ventana no es CS2 (timeout {wait_s:g}s), título actual: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
     if tpl_path.exists():
         ans = typer.confirm(f"Plantillas {tpl_path} existe, ¿sobrescribir?", default=False)
@@ -3322,16 +3323,17 @@ def showpos_learn(
 def showpos_probe(
     template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas"),
     seconds: int = typer.Option(15, "--seconds", help="Segundos"),
+    wait_s: float = typer.Option(90.0, "--wait-s", help="Segundos esperando ventana CS2"),
 ) -> None:
     """Lee showpos a showpos_hz e imprime líneas, guarda PNGs de válidas/inválidas. No envía teclas."""
     cfg = load_config()
-    fg = _wait_for_cs2_window(90)
-    if fg is None:
-        typer.secho(f"Ventana no es CS2 (timeout 90s) título: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
-        raise typer.Exit(1)
     tpl_path = Path(template_path) if template_path else PROJECT_ROOT / cfg.showpos.template_path
     if not tpl_path.exists():
         typer.secho(f"Falta plantillas {tpl_path}. Generá con: python -m cs2bot.main showpos-learn", fg=typer.colors.RED, err=True)
+        raise typer.Exit(1)
+    fg = _wait_for_cs2_window(wait_s)
+    if fg is None:
+        typer.secho(f"Ventana no es CS2 (timeout {wait_s:g}s) título: '{_get_foreground_title()}'", fg=typer.colors.RED, err=True)
         raise typer.Exit(1)
     typer.echo(f"Ventana en primer plano: '{_get_foreground_title()}'")
     typer.echo("showpos-probe: en 6s leerá a showpos_hz. ¡Enfocá CS2 con cl_showpos 1! No envía teclas/mouse.")

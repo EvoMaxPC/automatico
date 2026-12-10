@@ -22,13 +22,14 @@ def test_showpos_learn_help():
 
 
 def test_showpos_probe_no_templates(monkeypatch, tmp_path):
-    # sin npz debe avisar cómo generar
+    # sin npz debe avisar cómo generar, sin esperar ventana (probe chequea npz antes)
     cfg_fake = type("C", (), {"showpos": type("S", (), {"template_path": str(tmp_path / "nope.npz"), "roi": [0,0,0.3,0.3], "hz": 5.0, "char_step": None})(), "experiment": type("E", (), {"output_dir": str(tmp_path)})()})()
     monkeypatch.setattr("cs2bot.main.load_config", lambda p=None: cfg_fake)
     runner = CliRunner()
-    result = runner.invoke(main_mod.app, ["showpos-probe", "--seconds", "1"])
+    result = runner.invoke(main_mod.app, ["showpos-probe", "--seconds", "1", "--wait-s", "0"])
     out = (result.stdout + result.output + getattr(result, "stderr", "")) .lower()
     assert "plantillas" in out or "showpos-learn" in out or "falta" in out
+    assert result.exit_code != 0
 
 
 def test_showpos_learn_crea_npz(tmp_path):
