@@ -36,7 +36,7 @@ from cs2bot.config import PROJECT_ROOT
 DEFAULT_ROI = [0.0, 0.236, 0.26, 0.332]  # solo pos/ang/vel verificado geometría 255-359 y 0-499 @1080p
 DEFAULT_HZ = 5.0
 DEFAULT_TEMPLATE_PATH = PROJECT_ROOT / "models" / "showpos_glyphs.npz"
-CHARSET = "0123456789.- posangvel:namstijuGmeTo"  # dígitos + etiquetas pos/ang/vel + filtradas (name/stamina/jump/GameTime)
+CHARSET = "0123456789.- posangvel:namstijuGmeTo():"  # dígitos + etiquetas pos/ang/vel + filtradas + parentesis/colon
 # Nota: incluye letras para detectar etiqueta por OCR, no por posición fija
 TEMPLATE_H = 24
 TEMPLATE_W = 16
@@ -277,46 +277,45 @@ def _normalize_glyph(bin_img: np.ndarray, target_h: int = TEMPLATE_H, target_w: 
 
 
 def _load_templates(template_path: Path) -> tuple[dict, int, int]:
-    """Carga plantillas npz. Retorna (dict char->template 24x16, char_w, char_h)."""
+    """Carga plantillas npz. Retorna (dict char->[template variants 24x16], char_w, char_h).
+
+    Soporta hasta 3 variantes por caracter (chars duplicados en npz).
+    Compat: si char aparece una vez, lista con 1 elemento.
+    """
     template_path = Path(template_path)
     if not template_path.exists():
         return {}, 16, 24
     try:
         data = np.load(str(template_path), allow_pickle=True)
-        # formato: puede ser chars array + templates array, o claves char_*
         templates: dict = {}
         char_w = int(data.get("char_w", 16)) if "char_w" in data else 16
         char_h = int(data.get("char_h", 24)) if "char_h" in data else 24
         if "chars" in data and "templates" in data:
             chars = data["chars"]
-            # chars puede ser array de strings
             try:
-                # si es array de objetos
                 clist = list(chars)
             except Exception:
                 clist = []
             tarr = data["templates"]
-            # tarr shape (n, h, w)
             for i, ch in enumerate(clist):
                 try:
-                    # ch puede ser bytes
                     if isinstance(ch, bytes):
                         ch = ch.decode("utf-8")
                     ch = str(ch)
-                    templates[ch] = tarr[i]
+                    if ch not in templates:
+                        templates[ch] = []
+                    # limite 3 variantes por char, pero cargar todas (puede haber viejos con 1)
+                    templates[ch].append(tarr[i])
                 except Exception:
                     continue
             # char_step es paso entre caracteres, no ancho glifo; no pisar char_w (16)
         else:
-            # formato antiguo: claves char_0 etc
             for k in data.files:
                 if k.startswith("char_"):
-                    # k = char_46 etc o char_ord
                     try:
                         ch = data[k].item() if data[k].shape == () else str(data[k])
                     except Exception:
                         continue
-                    # no ideal; skip
                     pass
         return templates, char_w, char_h
     except Exception:
@@ -353,8 +352,10 @@ class ShowposReader:
             self._last_char_step_est = int(round(float(char_step)))
 
     def _match_cell(self, cell_bin: np.ndarray) -> tuple[str, float]:
-        """Compara celda binaria (h x w) contra plantillas, retorna (char, score)."""
-        # espacio si casi vacío; '.' tiene 4px en 24x16=384 => ratio 0.01, no confundir con espacio (0)
+        """Compara celda binaria (h x w) contra plantillas, retorna (char, score).
+
+        Soporta hasta 3 variantes por caracter, toma mejor IoU.
+        """
         try:
             white_ratio = float(np.count_nonzero(cell_bin > 127)) / float(cell_bin.size) if cell_bin.size else 0
             if white_ratio < 0.003:
@@ -362,31 +363,32 @@ class ShowposReader:
         except Exception:
             pass
         try:
-            # normalizar celda: recortar bbox y centrar en TEMPLATE size
             norm = _normalize_glyph(cell_bin, self.tpl_h, self.tpl_w)
             norm_bin = (norm > 127).astype(np.uint8)
             best_ch = "?"
             best_score = -1.0
-            for ch, tpl in self.templates.items():
+            for ch, tpl_list in self.templates.items():
                 if ch == " ":
                     continue
-                try:
-                    tpl_bin = (tpl > 127).astype(np.uint8) if tpl.max() > 1 else tpl.astype(np.uint8)
-                    if tpl_bin.shape != norm_bin.shape:
-                        tpl_bin = cv2.resize(tpl_bin.astype(np.uint8) * 255, (self.tpl_w, self.tpl_h), interpolation=cv2.INTER_NEAREST)
-                        tpl_bin = (tpl_bin > 127).astype(np.uint8)
-                    # IoU de píxeles blancos (más discriminativo que igualdad total, que favorece fondo negro)
-                    inter = int(np.count_nonzero((norm_bin == 1) & (tpl_bin == 1)))
-                    union = int(np.count_nonzero((norm_bin == 1) | (tpl_bin == 1)))
-                    if union == 0:
-                        score = 1.0 if inter == 0 else 0.0
-                    else:
-                        score = inter / union if union else 0
-                    if score > best_score:
-                        best_score = float(score)
-                        best_ch = ch
-                except Exception:
-                    continue
+                # tpl_list puede ser lista de variantes o single array (compat)
+                variants = tpl_list if isinstance(tpl_list, list) else [tpl_list]
+                for tpl in variants:
+                    try:
+                        tpl_bin = (tpl > 127).astype(np.uint8) if tpl.max() > 1 else tpl.astype(np.uint8)
+                        if tpl_bin.shape != norm_bin.shape:
+                            tpl_bin = cv2.resize(tpl_bin.astype(np.uint8) * 255, (self.tpl_w, self.tpl_h), interpolation=cv2.INTER_NEAREST)
+                            tpl_bin = (tpl_bin > 127).astype(np.uint8)
+                        inter = int(np.count_nonzero((norm_bin == 1) & (tpl_bin == 1)))
+                        union = int(np.count_nonzero((norm_bin == 1) | (tpl_bin == 1)))
+                        if union == 0:
+                            score = 1.0 if inter == 0 else 0.0
+                        else:
+                            score = inter / union if union else 0
+                        if score > best_score:
+                            best_score = float(score)
+                            best_ch = ch
+                    except Exception:
+                        continue
             if best_score < 0:
                 return "?", 0.0
             if best_score < 0.25:

@@ -3087,6 +3087,20 @@ def showpos_debug(
     debug_showpos_image(image, out, template_path=tpl)
 
 
+@app.command("showpos-templates")
+def showpos_templates(
+    from_fixtures: bool = typer.Option(False, "--from-fixtures", help="Generar desde fixtures PNG+TXT"),
+    dir: Path = typer.Option(Path("tests/fixtures/showpos_real"), "--dir", help="Carpeta fixtures"),
+    out: Path = typer.Option(Path("models/showpos_glyphs.npz"), "--out", help="Salida npz"),
+    yes: bool = typer.Option(False, "--yes", help="Sobrescribir sin preguntar"),
+    font: Path | None = typer.Option(None, "--font", help="Fuente TTF monoespaciada fallback"),
+    size: int = typer.Option(14, "--size", help="Tamano fuente fallback"),
+) -> None:
+    """Genera plantillas supervisadas desde fixtures PNG+TXT o fuente TTF."""
+    from cs2bot.vision.showpos_templates import run_from_fixtures
+    run_from_fixtures(dir, out, yes, font, size)
+
+
 @app.command("showpos-learn")
 def showpos_learn(
     template_path: Path | None = typer.Option(None, "--template", help="Ruta npz plantillas (default config showpos.template_path)"),
