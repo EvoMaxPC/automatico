@@ -83,6 +83,27 @@ class KeysConfig(BaseModel):
         return cls._validate_key(v)
 
 
+class GetposConfig(BaseModel):
+    """Parámetros de lectura getpos vía console.log."""
+
+    model_config = ConfigDict(frozen=True)
+
+    enabled: bool = Field(default=True, description="Leer posición vía console.log getpos")
+    log_path: str = Field(default="", description="Ruta a console.log, vacío=autodetectar")
+    press_key: str = Field(default="f6", description="Tecla para getpos (solo f6)")
+    press_hz: float = Field(default=5.0, ge=0.1, le=30.0)
+    poll_hz: float = Field(default=20.0, ge=1.0, le=100.0)
+    max_age_s: float = Field(default=2.0, ge=0.1, le=10.0)
+    max_speed: float = Field(default=350.0, gt=0)
+
+    @field_validator("press_key", mode="after")
+    @classmethod
+    def _check_press_key(cls, v: str) -> str:
+        if v.lower() != "f6":
+            raise ValueError("press_key solo soporta 'f6' (VK_F6 0x75)")
+        return v.lower()
+
+
 class ShowposConfig(BaseModel):
     """Parámetros de lectura showpos (cl_showpos 1).
 
@@ -335,6 +356,7 @@ class AppConfig(BaseModel):
     experiment: ExperimentConfig
     agent: AgentConfig = Field(default_factory=AgentConfig)
     showpos: ShowposConfig = Field(default_factory=ShowposConfig)
+    getpos: GetposConfig = Field(default_factory=GetposConfig)
 
 
 class ConfigError(Exception):

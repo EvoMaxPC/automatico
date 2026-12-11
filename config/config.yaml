@@ -48,6 +48,15 @@ showpos:
   max_jump_speed: 300.0
   jump_margin: 100.0
 
+getpos:
+  enabled: true
+  log_path: ""
+  press_key: "f6"
+  press_hz: 5.0
+  poll_hz: 20.0
+  max_age_s: 2.0
+  max_speed: 350.0
+
 experiment:
   output_dir: "runs"
 
