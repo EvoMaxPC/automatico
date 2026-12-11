@@ -269,6 +269,36 @@ class Controller:
         self._pressed_names.clear()
         self._pressed_buttons.clear()
 
+    def press_getpos(self, press_key: str = "f6") -> None:
+        """Presiona F6 para getpos vía console.log."""
+        if press_key.lower() != "f6":
+            raise InputError(f"press_key solo soporta 'f6', recibido '{press_key}'")
+        self._before_action()
+        # VK_F6 0x75 via SendInput con wVk
+        try:
+            # intentar via backend si es WindowsInputBackend con método dedicado
+            if hasattr(self._backend, "press_vk"):
+                self._backend.press_vk(0x75)
+                return
+            # fallback: usar ctypes directo
+            import ctypes
+            from cs2bot.control.backend import INPUT, INPUT_UNION, KEYBDINPUT, INPUT_KEYBOARD
+            user32 = ctypes.WinDLL("user32", use_last_error=True)  # type: ignore
+            # key down
+            ki_down = KEYBDINPUT(wVk=0x75, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
+            inp_down = INPUT(type=INPUT_KEYBOARD, u=INPUT_UNION(ki=ki_down))
+            ki_up = KEYBDINPUT(wVk=0x75, wScan=0, dwFlags=0x0002, time=0, dwExtraInfo=0)  # KEYEVENTF_KEYUP
+            inp_up = INPUT(type=INPUT_KEYBOARD, u=INPUT_UNION(ki=ki_up))
+            arr = (INPUT * 2)(inp_down, inp_up)
+            user32.SendInput(2, arr, ctypes.sizeof(INPUT))
+        except Exception:
+            # en tests, si backend es Fake, registrar como evento
+            try:
+                self._backend.key_down(0x75)  # type: ignore
+                self._backend.key_up(0x75)  # type: ignore
+            except Exception:
+                pass
+
     def pause(self, seconds: float) -> None:
         """Espera interrumpible por emergencia."""
         self._before_action()

@@ -128,6 +128,9 @@ class FakeBackend:
         action = "mouse_down" if down else "mouse_up"
         self.events.append((action, button))
 
+    def press_vk(self, vk: int) -> None:
+        self.events.append(("press_vk", vk))
+
 
 class WindowsInputBackend:
     """Backend real con SendInput (solo Windows)."""
