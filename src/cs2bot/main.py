@@ -3442,6 +3442,50 @@ def showpos_probe(
     typer.echo(f"PNGs en {out_dir}")
 
 
+
+@app.command("getpos-probe")
+def getpos_probe(
+    seconds: float = typer.Option(20.0, "--seconds", help="Segundos a escuchar (no presiona teclas)"),
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    do_log: bool = typer.Option(False, "--log", help="Usar console.log real"),
+    delay: bool = typer.Option(False, "--delay", help="Mostrar delay aparente console.log ~1s"),
+) -> None:
+    """Escucha getpos sin presionar teclas."""
+    cfg = _load(config_path)
+    from cs2bot.vision.getpos import GetposReader, GetposTracker, resolve_getpos_log_path
+    import time as _t
+    log_path_cfg = getattr(cfg.getpos, "log_path", "") or ""
+    if log_path_cfg:
+        gp_path = Path(log_path_cfg)
+    else:
+        try:
+            gp_path = resolve_getpos_log_path("")
+        except Exception as e:
+            typer.secho(f"autodetect fallo: {e}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(1) from e
+    typer.echo(f"getpos-probe {seconds}s en {gp_path} (no presiona teclas)")
+    reader = GetposReader(log_path=gp_path)
+    tracker = GetposTracker(max_speed=getattr(cfg.getpos, "max_speed", 350.0), max_age_s=getattr(cfg.getpos, "max_age_s", 2.0))
+    t_end = _t.monotonic() + float(seconds)
+    poll_hz = float(getattr(cfg.getpos, "poll_hz", 20.0))
+    interval = 1.0 / poll_hz if poll_hz > 0 else 0.05
+    total = 0
+    last_line = None
+    typer.echo("t line -> (x,y,z) yaw valid age")
+    while _t.monotonic() < t_end:
+        now = _t.monotonic()
+        r = reader.read()
+        if r is not None and r.line_raw != last_line:
+            total += 1
+            last_line = r.line_raw
+            st = tracker.update(r, now)
+            dstr = f" delay={now - r.t_first_seen:.3f}s" if delay else ""
+            typer.echo(f"{now:.2f} {r.line_raw} -> ({r.x:.1f},{r.y:.1f},{r.z:.1f}) yaw={r.yaw:.1f} valid={st.pos_valid} age={st.pos_age_s:.2f}{dstr}")
+        else:
+            tracker.update(None, now)
+        _t.sleep(interval)
+    typer.echo(f"Resumen: {total} distintas, descartadas por edad {tracker.discarded_old} (no presiono teclas)")
+
 def main() -> None:
     """Punto de entrada de la CLI."""
     setup_logging()

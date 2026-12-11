@@ -469,12 +469,12 @@ python -m cs2bot.main launch-options
 1. **Copiá ambos cfg a mano** a:
    `<Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/`
    (en CS2 sigue llamándose `csgo`).
-2. **Launch options** (siempre incluye `-insecure`): el juego debe ocupar todo el monitor porque la captura toma el monitor completo.
+2. **Launch options** (siempre incluye `-insecure` y ahora `-condebug` para getpos): el juego debe ocupar todo el monitor.
    ```bash
    python -m cs2bot.main launch-options
-   # ejemplo: -insecure -novid -console -windowed -noborder
+   # ejemplo: -insecure -novid -console -windowed -noborder -condebug
    ```
-   Pegá esa línea en Steam → Propiedades de CS2 → Opciones de lanzamiento.
+   Pegá esa línea en Steam. `-condebug` crea `...\game\csgo\console.log` en vivo (~1 s delay) que `getpos` lee para posición precisa. `cs2bot_match.cfg` ya incluye `bind f6 "getpos"` y `sv_cheats 1`; el agente pulsa F6 a ~5 Hz cuando CS2 está al frente y no estás muerto, y lee a 20 Hz. Si ves `pos_valid=false` o `getpos.txt` vacío, verificá `sv_cheats 1` y que `console.log` exista.
 3. En la **consola del menú principal** (`~`), ejecutá:
    ```
    exec cs2bot_pre

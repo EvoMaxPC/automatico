@@ -96,7 +96,7 @@ def run_agent_loop(
             "Falta calibración: counts_per_px_x/y es null y no hay runs/calibration.json. "
             "Ejecutá: python -m cs2bot.main agent-calibrate"
         )
-    # showpos: inyectar ROI a ignore_zones y preparar lector
+    # showpos: inyectar ROI a ignore_zones y preparar lector (respaldo, deshabilitado por defecto)
     effective_cfg = cfg.agent
     showpos_reader = None
     showpos_tracker = None
@@ -122,6 +122,31 @@ def run_agent_loop(
                 pass
     except Exception:
         pass
+    # getpos: fuente principal via console.log
+    getpos_reader = None
+    getpos_tracker = None
+    getpos_next_press = 0.0
+    getpos_next_poll = 0.0
+    getpos_diagnostics: list[dict] = []
+    try:
+        if getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True):
+            from pathlib import Path as _P2
+            from cs2bot.vision.getpos import GetposReader, GetposTracker, resolve_getpos_log_path
+            log_path_cfg = getattr(cfg.getpos, "log_path", "") or ""
+            if log_path_cfg:
+                gp_path = _P2(log_path_cfg)
+            else:
+                try:
+                    gp_path = resolve_getpos_log_path("")
+                except Exception as e:
+                    # no crear nada, error claro en log
+                    logger.warning(f"getpos autodetect falló: {e}")
+                    gp_path = None
+            if gp_path is not None:
+                getpos_reader = GetposReader(log_path=gp_path, clock=clock)
+                getpos_tracker = GetposTracker(max_speed=getattr(cfg.getpos, "max_speed", 350.0), max_age_s=getattr(cfg.getpos, "max_age_s", 2.0))
+    except Exception as e:
+        logger.warning(f"getpos init falló: {e}")
     if conf_override is not None:
         effective_cfg = effective_cfg.model_copy(update={"conf_acquire": conf_override, "conf_keep": min(conf_override, effective_cfg.conf_keep)})
 
@@ -535,7 +560,64 @@ def run_agent_loop(
                 det_age_frames = None
             coasting = det_age_frames is not None and det_age_frames > 0
 
-            # showpos lectura a showpos_hz
+            # getpos: fuente principal (press + poll)
+            gp_x = gp_y = gp_z = gp_pitch = gp_yaw = gp_vel = None
+            gp_valid = False
+            gp_age_s = None
+            try:
+                if getpos_reader and getpos_tracker is not None:
+                    # press F6 cada 1/press_hz si enfocado y no DEAD
+                    if now >= getpos_next_press:
+                        press_hz = float(getattr(cfg.getpos, "press_hz", 5.0))
+                        getpos_next_press = now + (1.0 / press_hz if press_hz > 0 else 0.2)
+                        try:
+                            is_fg = is_cs2_foreground(cfg.game.window_title, focus_check)
+                            alive = bool(getattr(agent_state, "alive", True))
+                            if is_fg and alive:
+                                controller.press_getpos(press_key=getattr(cfg.getpos, "press_key", "f6"))
+                        except Exception:
+                            pass
+                    # poll cada 1/poll_hz
+                    if now >= getpos_next_poll:
+                        poll_hz = float(getattr(cfg.getpos, "poll_hz", 20.0))
+                        getpos_next_poll = now + (1.0 / poll_hz if poll_hz > 0 else 0.05)
+                        r = getpos_reader.read()
+                        if r is not None:
+                            st = getpos_tracker.update(r, now)
+                            gp_x, gp_y, gp_z = st.x, st.y, st.z
+                            gp_pitch, gp_yaw = st.pitch, st.yaw
+                            gp_valid = st.pos_valid
+                            gp_age_s = st.pos_age_s
+                            gp_vel = st.vel_speed
+                            # diagnóstico: si es distinta nueva, guardar
+                            if r.line_raw != getattr(getpos_tracker, "_last_diag_line", None):
+                                getpos_tracker._last_diag_line = r.line_raw  # type: ignore
+                                # hora local para getpos.txt
+                                try:
+                                    import datetime as _dt
+                                    hora_local = _dt.datetime.now().strftime("%H:%M:%S")
+                                except Exception:
+                                    hora_local = ""
+                                getpos_diagnostics.append({
+                                    "hora_local": hora_local,
+                                    "line_raw": r.line_raw,
+                                    "x": gp_x, "y": gp_y, "z": gp_z,
+                                    "pitch": gp_pitch, "yaw": gp_yaw,
+                                    "vel_speed": gp_vel, "age_s": gp_age_s,
+                                    "t": now,
+                                })
+                        else:
+                            # sin lectura nueva, envejecer
+                            st = getpos_tracker.update(None, now)
+                            gp_valid = st.pos_valid
+                            gp_age_s = st.pos_age_s
+                            if st.x is not None:
+                                gp_x, gp_y, gp_z = st.x, st.y, st.z
+                                gp_pitch, gp_yaw = st.pitch, st.yaw
+                                gp_vel = st.vel_speed
+            except Exception:
+                pass
+            # showpos lectura a showpos_hz (respaldo, solo si enabled)
             sp_x = sp_y = sp_z = sp_pitch = sp_yaw = sp_vel = None
             sp_valid = False
             sp_age_ms = None
@@ -546,7 +628,6 @@ def run_agent_loop(
                     try:
                         roi_bgr = capture.grab_roi(cfg.showpos.roi)  # type: ignore
                         r = showpos_reader.read(roi_bgr, t_monotonic=now)
-                        # tracker continuidad >400 salvo muerte/respawn GSI
                         alive = bool(getattr(agent_state, "alive", True))
                         tr = showpos_tracker.update(r, alive=alive)
                         if tr.valid:
@@ -558,7 +639,6 @@ def run_agent_loop(
                             except Exception:
                                 sp_age_ms = 0
                         else:
-                            # sin válida, mantener última válida con edad
                             if showpos_tracker.last and showpos_tracker.last.valid:
                                 sp_x, sp_y, sp_z = showpos_tracker.last.x, showpos_tracker.last.y, showpos_tracker.last.z
                                 sp_pitch, sp_yaw, sp_vel = showpos_tracker.last.pitch, showpos_tracker.last.yaw, showpos_tracker.last.vel
@@ -706,6 +786,24 @@ def run_agent_loop(
             except Exception as e:
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
+
+            # A6: si pos_valid false, no avanzar a ciegas
+            try:
+                use_getpos = getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True)
+                if use_getpos:
+                    if not gp_valid:
+                        if getattr(action, "forward", False):
+                            action.forward = False
+                            try:
+                                action.stuck_reason = "no_pos"
+                            except Exception:
+                                pass
+                            logger.info(f"Detenido: pos_valid=false age={gp_age_s}")
+                elif showpos_reader:
+                    if not sp_valid and getattr(action, "forward", False):
+                        action.forward = False
+            except Exception:
+                pass
 
             # verificar si estado cambió para métricas de tiempo y episodios
             if action.state != last_state:
@@ -872,10 +970,17 @@ def run_agent_loop(
                 "sp_vel": sp_vel,
                 "sp_valid": sp_valid,
                 "sp_age_ms": sp_age_ms,
+                "pos_x": (gp_x if gp_valid else (gsi_pos[0] if gsi_pos and len(gsi_pos)>=1 else None)),
+                "pos_y": (gp_y if gp_valid else (gsi_pos[1] if gsi_pos and len(gsi_pos)>=2 else None)),
+                "pos_z": gp_z if gp_valid else None,
+                "pos_yaw": gp_yaw if gp_valid else None,
+                "pos_pitch": gp_pitch if gp_valid else None,
+                "pos_vel": gp_vel if gp_valid else None,
+                "pos_valid": gp_valid,
+                "pos_source": ("getpos" if gp_valid else ("gsi" if gsi_pos else "none")),
+                "pos_age_s": gp_age_s,
                 "latency_inf_ms": round((t_inf_end - t_inf_start) * 1000.0, 2),
                 "latency_e2e_ms": round((t1 - t0) * 1000.0, 2),
-                "pos_x": (gsi_pos[0] if gsi_pos and len(gsi_pos)>=1 else None),
-                "pos_y": (gsi_pos[1] if gsi_pos and len(gsi_pos)>=2 else None),
                 "yaw": gsi_yaw,
                 "alive": agent_state.alive,
                 "ammo_clip": agent_state.ammo_clip,
@@ -1172,6 +1277,42 @@ def run_agent_loop(
     try:
         # para compat, también reportar mediana frame_age en métrica
         lines.append(f"stuck_window_frac_actual_mediana: {metrics_state.get('stuck_window_frac_actual',0.0):.2f}")
+    except Exception:
+        pass
+    # getpos diagnostico
+    try:
+        import json as _js2
+        lp2 = output_dir / "log.jsonl"
+        src_counts = {"getpos": 0, "gsi": 0, "none": 0}
+        valid_cnt = 0
+        ages = []
+        if lp2.exists():
+            for line in lp2.read_text(encoding="utf-8").splitlines():
+                try:
+                    e = _js2.loads(line)
+                    s = e.get("pos_source", "none")
+                    if s in src_counts:
+                        src_counts[s] += 1
+                    if e.get("pos_valid"):
+                        valid_cnt += 1
+                    if e.get("pos_age_s") is not None:
+                        ages.append(float(e["pos_age_s"]))
+                except Exception:
+                    pass
+        total_l = sum(src_counts.values()) or 1
+        lines.append(f"pos_source getpos={src_counts['getpos']} gsi={src_counts['gsi']} none={src_counts['none']} total={total_l}")
+        lines.append(f"pos_valid_true: {valid_cnt}/{total_l}")
+        if ages:
+            import statistics as _st
+            lines.append(f"pos_age_s_mediana: {_st.median(ages):.3f}")
+        if getpos_diagnostics:
+            gp_path = output_dir / "getpos.txt"
+            out_lines = []
+            for d in getpos_diagnostics:
+                out_lines.append(f"{d['hora_local']} | {d['line_raw']} -> ({d['x']:.1f},{d['y']:.1f},{d['z']:.1f}) yaw={d['yaw']:.1f} pitch={d['pitch']:.1f}")
+            gp_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+        elif getpos_reader is not None:
+            (output_dir / "getpos.txt").write_text("(sin lecturas getpos en este run; verificar bind f6 y sv_cheats 1 y console.log)\n", encoding="utf-8")
     except Exception:
         pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
