@@ -183,6 +183,43 @@ def run_agent_loop(
         burst_pause_ms=effective_cfg.burst_pause_ms,
         clock=clock,
     )
+    # nav init (ETAPA B)
+    nav_mesh = None
+    nav_router = None
+    nav_policy = None
+    nav_locomotion = None
+    nav_current_path = None
+    nav_current_goal = None
+    nav_visited_set: set[int] = set()
+    nav_blocked_set: set[tuple[int,int]] = set()
+    nav_replans = 0
+    nav_max_without_goal = 0.0
+    nav_without_goal_start: float | None = None
+    nav_heading_samples: list[float] = []
+    try:
+        from pathlib import Path as _Pnav2
+        from cs2bot.nav.navmesh import load_navmesh
+        from cs2bot.nav.router import NavRouter
+        from cs2bot.nav.policy import NavGoalPolicy
+        from cs2bot.nav.locomotion import Locomotion
+        mesh_path_cfg = getattr(getattr(cfg, 'nav', None), 'mesh_path', 'data/nav/de_dust2.nav')
+        mesh_path = _Pnav2(mesh_path_cfg)
+        if not mesh_path.is_absolute():
+            cand2 = PROJECT_ROOT / mesh_path
+            if cand2.exists():
+                mesh_path = cand2
+        if mesh_path.exists():
+            eye2 = float(getattr(getattr(cfg, 'nav', None), 'eye_height_u', 58.0))
+            nav_mesh = load_navmesh(mesh_path, eye_height_u=eye2)
+            nav_router = NavRouter(nav_mesh)
+            nav_policy = NavGoalPolicy(nav_mesh, nav_router, config=cfg, rng=rng)
+            nav_policy.reset_blocked()
+            nav_locomotion = Locomotion(controller, cfg, mesh=nav_mesh)
+        else:
+            logger.info(f"Nav mesh no encontrado en {mesh_path}, patrol sin navmesh")
+    except Exception as e:
+        logger.debug(f"Nav init falló: {e}")
+        nav_mesh = None
 
     # métricas
     start_t = clock()
@@ -799,6 +836,131 @@ def run_agent_loop(
             except Exception as e:
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
+            # ETAPA B nav integration: heat, visited, blocked, replans, heading
+            if nav_policy is not None and nav_mesh is not None:
+                try:
+                    # current pos for nav (getpos preferred)
+                    nav_x = gp_x if gp_valid and gp_x is not None else (gsi_pos[0] if gsi_pos else None)
+                    nav_y = gp_y if gp_valid and gp_y is not None else (gsi_pos[1] if gsi_pos else None)
+                    nav_z = gp_z if gp_valid and gp_z is not None else (gsi_pos[2] if gsi_pos and len(gsi_pos)>2 else 0)
+                    nav_yaw = gp_yaw if gp_valid and gp_yaw is not None else (gsi_yaw if gsi_yaw is not None else 0)
+                    nav_vel = gp_vel if gp_valid and gp_vel is not None else 0
+                    current_area = None
+                    if nav_x is not None and nav_y is not None and nav_z is not None:
+                        # eye z for area_at
+                        cur_area_obj = nav_mesh.area_at(nav_x, nav_y, nav_z + nav_mesh.eye_height_u if nav_z is not None else nav_z)
+                        if cur_area_obj is None and nav_z is not None:
+                            cur_area_obj = nav_mesh.area_at(nav_x, nav_y, nav_z)
+                        if cur_area_obj is not None:
+                            current_area = cur_area_obj.index
+                            nav_policy.on_area_change(current_area, now)
+                            nav_visited_set.add(current_area)
+                            # heading sample
+                            try:
+                                nav_policy.record_heading(nav_yaw)
+                                nav_heading_samples.append(float(nav_yaw))
+                            except Exception:
+                                pass
+                    # observe heat (ENGAGE)
+                    try:
+                        nav_policy.observe(current_area, confirmed, action.state, now)
+                    except Exception:
+                        pass
+                    # stuck check: W pressed and vel<20 1.0s
+                    try:
+                        w_pressed = "forward" in pressed_keys or getattr(action, 'forward', False)
+                        edge = nav_policy.check_stuck(w_pressed, float(nav_vel or 0), now)
+                        if edge is not None:
+                            nav_blocked_set.add(edge)
+                            # retroceso S 200ms
+                            try:
+                                controller.key_down(cfg.keys.back)
+                                if hasattr(controller, 'pause'):
+                                    controller.pause(0.2)
+                                else:
+                                    time.sleep(0.2)
+                                controller.key_up(cfg.keys.back)
+                            except Exception:
+                                pass
+                            nav_current_path = None
+                            nav_current_goal = None
+                            nav_replans += 1
+                    except Exception as e:
+                        logger.debug(f"nav stuck check error {e}")
+                    # goal selection and locomotion when PATROL
+                    if action.state == "PATROL" and current_area is not None:
+                        if nav_without_goal_start is None:
+                            nav_without_goal_start = now
+                        # if no path or completed, select new goal
+                        need_new = False
+                        if nav_current_path is None:
+                            need_new = True
+                        elif nav_locomotion is not None and hasattr(nav_locomotion, '_idx'):
+                            try:
+                                if nav_locomotion._idx >= len(nav_current_path):
+                                    need_new = True
+                            except Exception:
+                                need_new = True
+                        if need_new:
+                            try:
+                                goal_idx = nav_policy.select_goal(current_area)
+                                nav_current_goal = goal_idx
+                                # measure time without goal
+                                if nav_without_goal_start is not None:
+                                    without = now - nav_without_goal_start
+                                    if without > nav_max_without_goal:
+                                        nav_max_without_goal = without
+                                    nav_without_goal_start = None
+                                # route with blocked edges
+                                blocked_for_route = set(nav_policy.blocked_edges) | nav_blocked_set
+                                # include both directions already in policy, but ensure
+                                path_idx = nav_router.route(current_area, goal_idx, blocked_for_route)
+                                if path_idx is not None:
+                                    nav_current_path = [nav_mesh.areas[i].center for i in path_idx]
+                                    # reset locomotion idx
+                                    if nav_locomotion:
+                                        nav_locomotion._path = None
+                                        nav_locomotion._idx = 0
+                                else:
+                                    nav_current_path = None
+                                    if nav_without_goal_start is None:
+                                        nav_without_goal_start = now
+                            except Exception as e:
+                                logger.debug(f"nav goal select failed {e}")
+                        # locomotion step if we have path
+                        if nav_current_path is not None and nav_locomotion is not None and nav_x is not None:
+                            try:
+                                loco_pos = (nav_x, nav_y, nav_z, nav_yaw)
+                                loco_res = nav_locomotion.step(loco_pos, nav_current_path, now)
+                                # override action forward/mouse with locomotion if it did something
+                                # For PATROL, we want to use locomotion's movement, not old policy's random
+                                # But we keep old action state; just override movement fields for apply
+                                if loco_res.get("replan"):
+                                    nav_current_path = None
+                                    nav_replans += 1
+                                    if nav_without_goal_start is None:
+                                        nav_without_goal_start = now
+                                elif loco_res.get("turn") or loco_res.get("forward") or loco_res.get("sweep") or loco_res.get("recovery"):
+                                    # create a new action that preserves state but uses locomotion's movement decisions
+                                    # We will directly execute locomotion's controller actions already done inside step,
+                                    # so we should not call apply_action for this tick (to avoid double)
+                                    # Mark action as handled
+                                    action.forward = False
+                                    action.mouse_dx = 0
+                                    # we already moved via locomotion, so skip apply
+                                    # set flag to skip normal apply
+                                    action._nav_handled = True  # type: ignore
+                            except Exception as e:
+                                logger.debug(f"loco step error {e}")
+                    else:
+                        # not PATROL, reset without goal timer if needed
+                        if nav_without_goal_start is not None:
+                            without = now - nav_without_goal_start
+                            if without > nav_max_without_goal:
+                                nav_max_without_goal = without
+                            nav_without_goal_start = None
+                except Exception as e:
+                    logger.debug(f"nav integration error {e}")
 
             # A6: si pos_valid false, no avanzar a ciegas
             try:
@@ -855,8 +1017,13 @@ def run_agent_loop(
                     dead_time += now - dead_start
                     dead_start = None
 
-            # ejecutar acción (incluye burst)
-            apply_action(action)
+            # ejecutar acción (incluye burst) - si nav ya manejó movimiento, no duplicar
+            if not getattr(action, '_nav_handled', False):
+                apply_action(action)
+            else:
+                # nav handled movement, still handle fire via apply_action fire logic? For PATROL no fire
+                # we already did movement, so skip
+                pass
 
             # latencia e2e
             t1 = clock()
@@ -1349,6 +1516,30 @@ def run_agent_loop(
                 lines.append(f"dt_promedio_entre_lineas_s: 0.000")
             except Exception:
                 pass
+    except Exception:
+        pass
+    # ETAPA B nav resumen
+    try:
+        # nodos visitados
+        if nav_policy is not None:
+            nav_sum = nav_policy.summary()
+            lines.append(f"nodos_visitados: {len(nav_visited_set)}")
+            lines.append(f"nodos_visitados_unicos: {nav_sum['nodos_visitados_unicos']}")
+            lines.append(f"aristas_bloqueadas: {nav_sum['aristas_bloqueadas']}")
+            lines.append(f"replans: {nav_policy.replans + nav_replans}")
+            lines.append(f"max_sin_goal: {nav_max_without_goal:.2f}")
+            # heading medio
+            hm = nav_sum['heading_medio']
+            if not hm and nav_heading_samples:
+                hm = sum(nav_heading_samples)/len(nav_heading_samples)
+            lines.append(f"heading_medio: {hm:.2f}")
+        else:
+            # fallback para tests sin mesh: reportar 0 pero con campos esperados
+            lines.append(f"nodos_visitados: {len(nav_visited_set) if 'nav_visited_set' in locals() else 0}")
+            lines.append(f"aristas_bloqueadas: 0")
+            lines.append(f"replans: 0")
+            lines.append(f"max_sin_goal: 0.00")
+            lines.append(f"heading_medio: 0.00")
     except Exception:
         pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
