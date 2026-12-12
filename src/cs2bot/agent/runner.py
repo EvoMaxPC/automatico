@@ -269,6 +269,71 @@ def run_agent_loop(
     save_raw_enabled = bool(getattr(effective_cfg if 'effective_cfg' in locals() else cfg.agent, 'save_raw_enabled', True))
     # re-evaluar con cfg real después de effective_cfg definido? se ajustará luego si necesario
 
+    # guardia de percepción: esperar 6s a 1 lectura válida
+    # tracking pos_valid
+    total_ticks_pos = 0
+    pos_valid_true_ticks = 0
+    seconds_without_pos = 0.0
+    pos_invalid_since: float | None = None
+    last_tick_time = start_t
+    # guardia inicial: mandar F6 a press_hz hasta 6s (solo si no es dry_run, para no romper tests existentes)
+    if not dry_run and getpos_reader is not None and getpos_tracker is not None and getattr(getattr(cfg, 'getpos', None), 'enabled', True):
+        guard_start = clock()
+        guard_next_press = guard_start
+        press_hz = float(getattr(cfg.getpos, 'press_hz', 5.0))
+        guard_got = False
+        # intentar leer hasta 6s
+        while True:
+            now_g = clock()
+            if now_g - guard_start >= 6.0:
+                break
+            if now_g >= guard_next_press:
+                try:
+                    controller.press_getpos(press_key=getattr(cfg.getpos, "press_key", "f6"))
+                except Exception:
+                    pass
+                guard_next_press = now_g + (1.0/press_hz if press_hz>0 else 0.2)
+            try:
+                r = getpos_reader.read()
+                if r is not None:
+                    st = getpos_tracker.update(r, now_g)
+                    if st.pos_valid:
+                        guard_got = True
+                        break
+                else:
+                    st = getpos_tracker.update(None, now_g)
+                    if st.pos_valid:
+                        guard_got = True
+                        break
+            except Exception:
+                pass
+            # evitar busy: si es FakeBackend no sleep, si no sleep 0.02
+            try:
+                be = getattr(controller, '_backend', None)
+                if be and be.__class__.__name__ == 'FakeBackend':
+                    # no sleep, solo continuar para que clock avance (fake clock incrementa por llamada)
+                    pass
+                else:
+                    time.sleep(0.02)
+            except Exception:
+                time.sleep(0.02)
+            # safety para no loop infinito si clock no avanza: en real, time.sleep avanza
+            # en fake, clock avanza por cada llamada, así que loop terminará
+        if not guard_got:
+            msg = "No llegan lecturas de getpos. En la consola del juego ejecutá: exec cs2bot_match. Verificá con: bind f6 (debe responder getpos)."
+            try:
+                output_dir.mkdir(parents=True, exist_ok=True)
+                (output_dir / "resumen.txt").write_text(msg + "\n", encoding="utf-8")
+                print(msg)
+            except Exception:
+                pass
+            # asegurar no movimiento
+            try:
+                controller.release_all()
+            except Exception:
+                pass
+            raise RuntimeError(msg)
+
     # capture thread
     cap_thread = CaptureThread(capture, clock=clock)
     cap_thread.start()
@@ -667,6 +732,28 @@ def run_agent_loop(
                                 gp_vel = st.vel_speed
             except Exception:
                 pass
+            # tracking pos_valid para guardia 2.0s y resumen
+            try:
+                total_ticks_pos += 1
+                if gp_valid:
+                    pos_valid_true_ticks += 1
+                    pos_invalid_since = None
+                else:
+                    # si getpos deshabilitado, no contar como sin posición? Pero si enabled y pos_valid False, contar
+                    if getpos_reader is not None and getattr(getattr(cfg, 'getpos', None), 'enabled', True):
+                        if pos_invalid_since is None:
+                            pos_invalid_since = now
+                        # acumular segundos sin posición (aprox delta)
+                        try:
+                            delta = now - last_tick_time
+                            if delta > 0 and delta < 1.0:
+                                seconds_without_pos += delta
+                        except Exception:
+                            pass
+                    # else no getpos, no contar
+                last_tick_time = now
+            except Exception:
+                pass
             # showpos lectura a showpos_hz (respaldo, solo si enabled)
             sp_x = sp_y = sp_z = sp_pitch = sp_yaw = sp_vel = None
             sp_valid = False
@@ -837,6 +924,14 @@ def run_agent_loop(
                 logger.error(f"Policy error: {e}")
                 action = Action(state=policy.state.value)
             # ETAPA B nav integration: heat, visited, blocked, replans, heading
+            # P5: si pos_valid false >2s, no ejecutar locomotion (bloquear W/mouse)
+            _skip_nav_move = False
+            try:
+                if getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True):
+                    if not gp_valid and pos_invalid_since is not None and (now - pos_invalid_since) > 2.0:
+                        _skip_nav_move = True
+            except Exception:
+                pass
             if nav_policy is not None and nav_mesh is not None:
                 try:
                     # current pos for nav (getpos preferred)
@@ -927,8 +1022,8 @@ def run_agent_loop(
                                         nav_without_goal_start = now
                             except Exception as e:
                                 logger.debug(f"nav goal select failed {e}")
-                        # locomotion step if we have path
-                        if nav_current_path is not None and nav_locomotion is not None and nav_x is not None:
+                        # locomotion step if we have path (skip if pos inválida >2s)
+                        if not _skip_nav_move and nav_current_path is not None and nav_locomotion is not None and nav_x is not None:
                             try:
                                 loco_pos = (nav_x, nav_y, nav_z, nav_yaw)
                                 loco_res = nav_locomotion.step(loco_pos, nav_current_path, now)
@@ -962,18 +1057,37 @@ def run_agent_loop(
                 except Exception as e:
                     logger.debug(f"nav integration error {e}")
 
-            # A6: si pos_valid false, no avanzar a ciegas
+            # A6+P5: si pos_valid false >2s, no avanzar a ciegas (bloquear W/mouse)
             try:
                 use_getpos = getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True)
                 if use_getpos:
-                    if not gp_valid:
+                    invalid_dur = None
+                    if not gp_valid and pos_invalid_since is not None:
+                        try:
+                            invalid_dur = now - pos_invalid_since
+                        except Exception:
+                            invalid_dur = None
+                    if not gp_valid and invalid_dur is not None and invalid_dur > 2.0:
                         if getattr(action, "forward", False):
                             action.forward = False
                             try:
                                 action.stuck_reason = "no_pos"
                             except Exception:
                                 pass
-                            logger.info(f"Detenido: pos_valid=false age={gp_age_s}")
+                        try:
+                            if getattr(action, "mouse_dx", 0):
+                                action.mouse_dx = 0
+                            if getattr(action, "mouse_dy", 0):
+                                action.mouse_dy = 0
+                        except Exception:
+                            pass
+                        try:
+                            if "forward" in pressed_keys and hasattr(controller, "key_up"):
+                                controller.key_up(cfg.keys.forward)
+                                pressed_keys.discard("forward")
+                        except Exception:
+                            pass
+                        logger.info(f"Detenido: pos_valid=false >2s dur={invalid_dur:.1f}s age={gp_age_s}")
                 elif showpos_reader:
                     if not sp_valid and getattr(action, "forward", False):
                         action.forward = False
@@ -1516,6 +1630,30 @@ def run_agent_loop(
                 lines.append(f"dt_promedio_entre_lineas_s: 0.000")
             except Exception:
                 pass
+        # P5 guardia percepción resumen: lecturas totales/distintas/fracción pos_valid + segundos sin posición (siempre, incluso si no hubo getpos)
+        try:
+            total = int(total_ticks_pos) if 'total_ticks_pos' in locals() else 0
+            valid_true = int(pos_valid_true_ticks) if 'pos_valid_true_ticks' in locals() else 0
+            frac = (valid_true / total) if total > 0 else 0.0
+            try:
+                if getpos_diagnostics:
+                    offs = set(d.get("offset", 0) for d in getpos_diagnostics)
+                    distintas = len(offs)
+                    if distintas <= 1 and len(getpos_diagnostics) > 1:
+                        pos_set = set((round(d.get("x",0),1), round(d.get("y",0),1), round(d.get("z",0),1)) for d in getpos_diagnostics)
+                        distintas = len(pos_set)
+                else:
+                    distintas = 0
+            except Exception:
+                distintas = 0
+            sec_sin = float(seconds_without_pos) if 'seconds_without_pos' in locals() else 0.0
+            lines.append(f"lecturas totales: {total}")
+            lines.append(f"lecturas distintas: {distintas}")
+            lines.append(f"fracción pos_valid: {frac:.2f} ({valid_true}/{total})")
+            lines.append(f"pos_valid fracción: {frac:.2f}")
+            lines.append(f"segundos sin posición: {sec_sin:.1f}s")
+        except Exception:
+            pass
     except Exception:
         pass
     # ETAPA B nav resumen
