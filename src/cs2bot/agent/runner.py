@@ -211,6 +211,29 @@ def run_agent_loop(
     nav_max_without_goal = 0.0
     nav_without_goal_start: float | None = None
     nav_heading_samples: list[float] = []
+    # P1 diagnósticos nav
+    nav_diag_area: int | None = None
+    nav_diag_goal_area: int | None = None
+    nav_diag_goal_x: float | None = None
+    nav_diag_goal_y: float | None = None
+    nav_diag_path_len: int | None = None
+    nav_diag_wp_idx: int | None = None
+    nav_diag_wp_x: float | None = None
+    nav_diag_wp_y: float | None = None
+    nav_diag_phase: str = "idle"
+    nav_diag_heading_err: float | None = None
+    nav_diag_cmd_forward: bool = False
+    nav_diag_cmd_dx: int = 0
+    nav_diag_event: str | None = None
+    nav_phase_time: dict[str, float] = {}
+    nav_phase_last: str | None = None
+    nav_phase_start: float = 0.0
+    nav_event_counts: dict[str, int] = {}
+    nav_max_stopped_with_goal: float = 0.0
+    nav_stopped_with_goal_start: float | None = None
+    nav_last_distinct_pos: tuple[float,float] | None = None
+    nav_last_distinct_time: float | None = None
+    nav_distinct_positions: list[tuple[float,float,float]] = []  # for velocity calc
     try:
         from pathlib import Path as _Pnav2
         from cs2bot.nav.navmesh import load_navmesh
@@ -238,6 +261,10 @@ def run_agent_loop(
 
     # métricas
     start_t = clock()
+    # actualizar nav_phase_start ahora que start_t existe
+    try:
+        nav_phase_start = start_t
+    except: pass
     last_frame_id = -1
     frame_count = 0
     state_time: dict[str, float] = {}
@@ -936,6 +963,21 @@ def run_agent_loop(
                         _skip_nav_move = True
             except Exception:
                 pass
+            # reset nav diag per tick
+            nav_diag_area = None
+            nav_diag_goal_area = None
+            nav_diag_goal_x = None
+            nav_diag_goal_y = None
+            nav_diag_path_len = None
+            nav_diag_wp_idx = None
+            nav_diag_wp_x = None
+            nav_diag_wp_y = None
+            nav_diag_phase = "idle"
+            nav_diag_heading_err = None
+            nav_diag_cmd_forward = False
+            nav_diag_cmd_dx = 0
+            # nav_diag_event se mantiene None salvo evento explícito en este tick
+            nav_diag_event = None
             if nav_policy is not None and nav_mesh is not None:
                 try:
                     # current pos for nav (getpos preferred)
@@ -952,9 +994,9 @@ def run_agent_loop(
                             cur_area_obj = nav_mesh.area_at(nav_x, nav_y, nav_z)
                         if cur_area_obj is not None:
                             current_area = cur_area_obj.index
+                            nav_diag_area = current_area
                             nav_policy.on_area_change(current_area, now)
                             nav_visited_set.add(current_area)
-                            # heading sample
                             try:
                                 nav_policy.record_heading(nav_yaw)
                                 nav_heading_samples.append(float(nav_yaw))
@@ -965,13 +1007,11 @@ def run_agent_loop(
                         nav_policy.observe(current_area, confirmed, action.state, now)
                     except Exception:
                         pass
-                    # stuck check: W pressed and vel<20 1.0s
                     try:
                         w_pressed = "forward" in pressed_keys or getattr(action, 'forward', False)
                         edge = nav_policy.check_stuck(w_pressed, float(nav_vel or 0), now)
                         if edge is not None:
                             nav_blocked_set.add(edge)
-                            # retroceso S 200ms
                             try:
                                 controller.key_down(cfg.keys.back)
                                 if hasattr(controller, 'pause'):
@@ -984,6 +1024,9 @@ def run_agent_loop(
                             nav_current_path = None
                             nav_current_goal = None
                             nav_replans += 1
+                            nav_diag_phase = "back"
+                            nav_diag_event = f"blocked_edge:{edge[0]}-{edge[1]}"
+                            nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                     except Exception as e:
                         logger.debug(f"nav stuck check error {e}")
                     # goal selection and locomotion when PATROL
@@ -1004,53 +1047,97 @@ def run_agent_loop(
                             try:
                                 goal_idx = nav_policy.select_goal(current_area)
                                 nav_current_goal = goal_idx
-                                # measure time without goal
+                                nav_diag_goal_area = goal_idx
+                                try:
+                                    gx, gy, _ = nav_mesh.areas[goal_idx].center
+                                    nav_diag_goal_x = float(gx); nav_diag_goal_y = float(gy)
+                                except: pass
+                                nav_diag_event = "goal_picked"
+                                nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                                 if nav_without_goal_start is not None:
                                     without = now - nav_without_goal_start
                                     if without > nav_max_without_goal:
                                         nav_max_without_goal = without
                                     nav_without_goal_start = None
-                                # route with blocked edges
                                 blocked_for_route = set(nav_policy.blocked_edges) | nav_blocked_set
-                                # include both directions already in policy, but ensure
                                 path_idx = nav_router.route(current_area, goal_idx, blocked_for_route)
                                 if path_idx is not None:
                                     nav_current_path = [nav_mesh.areas[i].center for i in path_idx]
-                                    # reset locomotion idx
                                     if nav_locomotion:
                                         nav_locomotion._path = None
                                         nav_locomotion._idx = 0
+                                    nav_diag_path_len = len(nav_current_path)
+                                    nav_diag_wp_idx = nav_locomotion._idx if nav_locomotion else 0
+                                    if nav_current_path:
+                                        nav_diag_wp_x = float(nav_current_path[0][0]); nav_diag_wp_y = float(nav_current_path[0][1])
                                 else:
                                     nav_current_path = None
+                                    nav_diag_path_len = 0
+                                    nav_diag_event = f"no_goal:no_route:{current_area}->{goal_idx}"
+                                    nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                                     if nav_without_goal_start is None:
                                         nav_without_goal_start = now
                             except Exception as e:
                                 logger.debug(f"nav goal select failed {e}")
-                        # locomotion step if we have path (skip if pos inválida >2s)
+                                nav_diag_event = f"no_goal:exception:{e}"
+                                nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                         if not _skip_nav_move and nav_current_path is not None and nav_locomotion is not None and nav_x is not None:
                             try:
                                 loco_pos = (nav_x, nav_y, nav_z, nav_yaw)
                                 loco_res = nav_locomotion.step(loco_pos, nav_current_path, now)
-                                # override action forward/mouse with locomotion if it did something
-                                # For PATROL, we want to use locomotion's movement, not old policy's random
-                                # But we keep old action state; just override movement fields for apply
+                                # diagnostics
+                                try:
+                                    err = loco_res.get("error")
+                                    if err is not None:
+                                        nav_diag_heading_err = float(err)
+                                    nav_diag_wp_idx = getattr(nav_locomotion, '_idx', 0)
+                                    nav_diag_path_len = len(nav_current_path) - nav_diag_wp_idx if nav_current_path else 0
+                                    if nav_current_path and nav_diag_wp_idx < len(nav_current_path):
+                                        nav_diag_wp_x = float(nav_current_path[nav_diag_wp_idx][0]); nav_diag_wp_y = float(nav_current_path[nav_diag_wp_idx][1])
+                                    # phase mapping
+                                    if loco_res.get("replan"):
+                                        nav_diag_phase = "recovery"
+                                        nav_diag_event = "replan:loco_recovery"
+                                        nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
+                                    elif loco_res.get("sweep"):
+                                        nav_diag_phase = "sweep"
+                                        nav_diag_cmd_forward = False
+                                    elif loco_res.get("turn"):
+                                        nav_diag_phase = "turn"
+                                        # estimar cmd_dx desde error
+                                        try:
+                                            from cs2bot.agent.aim import deg_to_counts
+                                            cpx = getattr(effective_cfg, 'counts_per_px_x', 4.0)
+                                            fov = float(getattr(effective_cfg, 'fov_h_deg', 106.0))
+                                            w = int(cfg.capture.width)
+                                            nav_diag_cmd_dx = int(deg_to_counts(float(err or 0), fov, w, cpx))
+                                        except: nav_diag_cmd_dx = 0
+                                        nav_diag_cmd_forward = False
+                                    elif loco_res.get("forward"):
+                                        nav_diag_phase = "advance"
+                                        nav_diag_cmd_forward = True
+                                        nav_diag_cmd_dx = 0
+                                    elif loco_res.get("recovery"):
+                                        nav_diag_phase = "recovery"
+                                        nav_diag_cmd_forward = False
+                                    else:
+                                        nav_diag_phase = "idle"
+                                except: pass
                                 if loco_res.get("replan"):
                                     nav_current_path = None
                                     nav_replans += 1
                                     if nav_without_goal_start is None:
                                         nav_without_goal_start = now
+                                    nav_diag_event = "replan:loco"
+                                    nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                                 elif loco_res.get("turn") or loco_res.get("forward") or loco_res.get("sweep") or loco_res.get("recovery"):
-                                    # create a new action that preserves state but uses locomotion's movement decisions
-                                    # We will directly execute locomotion's controller actions already done inside step,
-                                    # so we should not call apply_action for this tick (to avoid double)
-                                    # Mark action as handled
                                     action.forward = False
                                     action.mouse_dx = 0
-                                    # we already moved via locomotion, so skip apply
-                                    # set flag to skip normal apply
-                                    action._nav_handled = True  # type: ignore
+                                    action._nav_handled = True
                             except Exception as e:
                                 logger.debug(f"loco step error {e}")
+                                nav_diag_event = f"replan:exception:{e}"
+                                nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                     else:
                         # not PATROL, reset without goal timer if needed
                         if nav_without_goal_start is not None:
@@ -1060,6 +1147,46 @@ def run_agent_loop(
                             nav_without_goal_start = None
                 except Exception as e:
                     logger.debug(f"nav integration error {e}")
+                    nav_diag_event = f"replan:nav_error:{e}"
+                    nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
+
+            # finalizar nav diag por tick
+            try:
+                if action.state == "PATROL" and nav_current_path is None:
+                    if nav_diag_phase == "idle":
+                        nav_diag_phase = "no_goal"
+                        if nav_diag_event is None:
+                            reason = "no_path" if 'current_area' in locals() and current_area is not None else "no_area"
+                            nav_diag_event = f"no_goal:{reason}"
+                            nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
+                # tracking tiempo por fase
+                if nav_phase_last != nav_diag_phase:
+                    if nav_phase_last is not None:
+                        try:
+                            dur = now - nav_phase_start
+                            nav_phase_time[nav_phase_last] = nav_phase_time.get(nav_phase_last,0.0)+dur
+                        except: pass
+                    nav_phase_last = nav_diag_phase
+                    nav_phase_start = now
+                # goal reached
+                try:
+                    if nav_current_path is not None and getattr(nav_locomotion,'_idx',0) >= len(nav_current_path):
+                        if nav_diag_event is None:
+                            nav_diag_event = "goal_reached"
+                            nav_event_counts["goal_reached"] = nav_event_counts.get("goal_reached",0)+1
+                except: pass
+                # actualizar diag goal/path si no se setearon
+                try:
+                    if nav_diag_goal_area is None and nav_current_goal is not None:
+                        nav_diag_goal_area = nav_current_goal
+                        try:
+                            gx,gy,_ = nav_mesh.areas[nav_current_goal].center
+                            nav_diag_goal_x = float(gx); nav_diag_goal_y = float(gy)
+                        except: pass
+                    if nav_diag_path_len is None and nav_current_path is not None:
+                        nav_diag_path_len = len(nav_current_path) - (getattr(nav_locomotion,'_idx',0) if nav_locomotion else 0)
+                except: pass
+            except: pass
 
             # A6+P5: si pos_valid false >2s, no avanzar a ciegas (bloquear W/mouse)
             try:
@@ -1283,6 +1410,20 @@ def run_agent_loop(
                 "alive": agent_state.alive,
                 "ammo_clip": agent_state.ammo_clip,
                 "weapon": weapon_log,
+                # P1 nav diagnostics
+                "nav_area": nav_diag_area if 'nav_diag_area' in locals() else None,
+                "nav_goal_area": nav_diag_goal_area if 'nav_diag_goal_area' in locals() else None,
+                "nav_goal_x": nav_diag_goal_x if 'nav_diag_goal_x' in locals() else None,
+                "nav_goal_y": nav_diag_goal_y if 'nav_diag_goal_y' in locals() else None,
+                "nav_path_len": nav_diag_path_len if 'nav_diag_path_len' in locals() else None,
+                "nav_wp_idx": nav_diag_wp_idx if 'nav_diag_wp_idx' in locals() else None,
+                "nav_wp_x": nav_diag_wp_x if 'nav_diag_wp_x' in locals() else None,
+                "nav_wp_y": nav_diag_wp_y if 'nav_diag_wp_y' in locals() else None,
+                "nav_phase": nav_diag_phase if 'nav_diag_phase' in locals() else None,
+                "nav_heading_err_deg": nav_diag_heading_err if 'nav_diag_heading_err' in locals() else None,
+                "nav_cmd_forward": nav_diag_cmd_forward if 'nav_diag_cmd_forward' in locals() else False,
+                "nav_cmd_dx": nav_diag_cmd_dx if 'nav_diag_cmd_dx' in locals() else 0,
+                "nav_event": nav_diag_event if 'nav_diag_event' in locals() else None,
             }
             try:
                 log_file.write(json.dumps(log_entry) + "\n")
@@ -1397,6 +1538,12 @@ def run_agent_loop(
                 dead_time += now - dead_start
             if paused_start is not None:
                 paused_time += now - paused_start
+            # flush nav phase
+            try:
+                if 'nav_phase_last' in locals() and nav_phase_last is not None:
+                    dur2 = now - nav_phase_start
+                    nav_phase_time[nav_phase_last] = nav_phase_time.get(nav_phase_last, 0.0) + dur2
+            except: pass
         except Exception:
             pass
         # liberar
@@ -1684,6 +1831,92 @@ def run_agent_loop(
             lines.append(f"heading_medio: 0.00")
     except Exception:
         pass
+    # P1 nav diagnostics resumen
+    try:
+        # flush última fase
+        try:
+            if 'nav_phase_last' in locals() and nav_phase_last is not None:
+                dur = clock() - nav_phase_start
+                nav_phase_time[nav_phase_last] = nav_phase_time.get(nav_phase_last, 0.0) + dur
+        except: pass
+        if nav_phase_time:
+            lines.append("segundos por nav_phase:")
+            for ph, tm in sorted(nav_phase_time.items()):
+                lines.append(f"  {ph}: {tm:.1f}s")
+        else:
+            lines.append("segundos por nav_phase: (sin datos nav)")
+        # fracción PATROL con vel>50 usando deltas de lecturas distintas (ignora saltos >300u)
+        try:
+            # calcular velocidad media con getpos_diagnostics
+            total_patrol_time = state_time.get("PATROL", 0.0)
+            time_vel_gt50 = 0.0
+            # usar getpos_diagnostics para velocidad
+            if getpos_diagnostics and len(getpos_diagnostics) >= 2:
+                # filtrar PATROL time via log.jsonl? simplificar: usar diagnostics directamente
+                # cada par consecutivo con dt>0 y dist<300
+                for i in range(1, len(getpos_diagnostics)):
+                    d0 = getpos_diagnostics[i-1]; d1 = getpos_diagnostics[i]
+                    try:
+                        dx = d1['x'] - d0['x']; dy = d1['y'] - d0['y']
+                        dist = (dx*dx + dy*dy) ** 0.5
+                        dt = float(d1.get('dt', 0) or (d1.get('t',0)-d0.get('t',0)))
+                        if dist > 300 or dt <= 0:
+                            continue
+                        vel = dist / dt if dt>0 else 0
+                        if vel > 50:
+                            time_vel_gt50 += dt
+                    except: continue
+                frac = (time_vel_gt50 / total_patrol_time) if total_patrol_time>0 else 0.0
+                lines.append(f"fracción PATROL con vel>50: {frac:.2f} ({time_vel_gt50:.1f}/{total_patrol_time:.1f}s)")
+            else:
+                lines.append(f"fracción PATROL con vel>50: 0.00 (0.0/{total_patrol_time:.1f}s)")
+        except Exception as e:
+            lines.append(f"fracción PATROL con vel>50: error {e}")
+        # tiempo máximo parado con meta activa (desplazamiento <40u en 3s móviles con meta)
+        try:
+            max_stopped = 0.0
+            # calcular desde diagnostics: ventana móvil 3s con dist<40
+            if getpos_diagnostics:
+                # lista de (t,x,y)
+                pts = []
+                for d in getpos_diagnostics:
+                    try:
+                        pts.append((float(d.get('t',0)), float(d['x']), float(d['y'])))
+                    except: continue
+                pts.sort(key=lambda x: x[0])
+                # ventana deslizante
+                for i in range(len(pts)):
+                    t0, x0, y0 = pts[i]
+                    # buscar hasta t0+3
+                    for j in range(i+1, len(pts)):
+                        tj, xj, yj = pts[j]
+                        if tj - t0 > 3.0:
+                            break
+                        dist = ((xj-x0)**2 + (yj-y0)**2)**0.5
+                        if dist < 40:
+                            dur = tj - t0
+                            if dur > max_stopped:
+                                max_stopped = dur
+                lines.append(f"tiempo máximo parado con meta: {max_stopped:.1f}s")
+            else:
+                lines.append(f"tiempo máximo parado con meta: 0.0s")
+            # actualizar variable para final stats
+            try:
+                nav_max_stopped_with_goal = max_stopped
+            except: pass
+        except Exception:
+            lines.append(f"tiempo máximo parado con meta: 0.0s")
+        # eventos por tipo
+        try:
+            if nav_event_counts:
+                lines.append("nav_event_counts:")
+                for ev, cnt in sorted(nav_event_counts.items()):
+                    lines.append(f"  {ev}: {cnt}")
+            else:
+                lines.append("nav_event_counts: (sin eventos)")
+        except: pass
+    except Exception as e:
+        lines.append(f"nav diagnostics error: {e}")
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
     lines.append(f"Tiempo en DEAD: {dead_time:.1f}s")
     lines.append(f"Frames guardados ENGAGE: {saved_engage}/40 PATROL: {saved_patrol}/10")
