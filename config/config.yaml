@@ -56,6 +56,7 @@ getpos:
   poll_hz: 20.0
   max_age_s: 2.0
   max_speed: 350.0
+  guard_timeout_s: 6.0
 
 experiment:
   output_dir: "runs"

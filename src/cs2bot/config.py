@@ -96,6 +96,7 @@ class GetposConfig(BaseModel):
     poll_hz: float = Field(default=20.0, ge=1.0, le=100.0)
     max_age_s: float = Field(default=2.0, ge=0.1, le=10.0)
     max_speed: float = Field(default=350.0, gt=0)
+    guard_timeout_s: float = Field(default=6.0, ge=0.5, le=60.0, description="Segundos de espera guardia percepción antes de abortar")
 
     @field_validator("press_key", mode="after")
     @classmethod

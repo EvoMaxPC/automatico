@@ -41,6 +41,9 @@ def _frame_hash_small(frame: np.ndarray) -> str:
 
 logger = logging.getLogger(__name__)
 
+class PerceptionGuardError(RuntimeError):
+    """Error de guardia de percepción: no llegan lecturas getpos en guard_timeout_s."""
+
 
 def is_cs2_foreground(window_title: str, focus_check: Callable[[], bool] | None = None) -> bool:
     """Verifica si CS2 está al frente."""
@@ -78,6 +81,9 @@ def run_agent_loop(
     rng: random.Random | None = None,
     focus_check: Callable[[], bool] | None = None,
     emergency=None,
+    getpos_reader=None,
+    getpos_tracker=None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> dict:
     """Lazo principal. Retorna resumen. Testeable con fakes."""
     rng = rng or random.Random(0)
@@ -122,31 +128,40 @@ def run_agent_loop(
                 pass
     except Exception:
         pass
-    # getpos: fuente principal via console.log
-    getpos_reader = None
-    getpos_tracker = None
-    getpos_next_press = 0.0
-    getpos_next_poll = 0.0
-    getpos_diagnostics: list[dict] = []
-    try:
-        if getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True):
-            from pathlib import Path as _P2
-            from cs2bot.vision.getpos import GetposReader, GetposTracker, resolve_getpos_log_path
-            log_path_cfg = getattr(cfg.getpos, "log_path", "") or ""
-            if log_path_cfg:
-                gp_path = _P2(log_path_cfg)
-            else:
-                try:
-                    gp_path = resolve_getpos_log_path("")
-                except Exception as e:
-                    # no crear nada, error claro en log
-                    logger.warning(f"getpos autodetect falló: {e}")
-                    gp_path = None
-            if gp_path is not None:
-                getpos_reader = GetposReader(log_path=gp_path, clock=clock)
-                getpos_tracker = GetposTracker(max_speed=getattr(cfg.getpos, "max_speed", 350.0), max_age_s=getattr(cfg.getpos, "max_age_s", 2.0))
-    except Exception as e:
-        logger.warning(f"getpos init falló: {e}")
+    # getpos: fuente principal via console.log — inyección testeable
+    _injected_reader = getpos_reader
+    _injected_tracker = getpos_tracker
+    _use_injected = (_injected_reader is not None) or (_injected_tracker is not None)
+    if not _use_injected:
+        getpos_reader = None
+        getpos_tracker = None
+        getpos_next_press = 0.0
+        getpos_next_poll = 0.0
+        getpos_diagnostics: list[dict] = []
+        try:
+            if getattr(cfg, "getpos", None) and getattr(cfg.getpos, "enabled", True):
+                from pathlib import Path as _P2
+                from cs2bot.vision.getpos import GetposReader, GetposTracker, resolve_getpos_log_path
+                log_path_cfg = getattr(cfg.getpos, "log_path", "") or ""
+                if log_path_cfg:
+                    gp_path = _P2(log_path_cfg)
+                else:
+                    try:
+                        gp_path = resolve_getpos_log_path("")
+                    except Exception as e:
+                        logger.warning(f"getpos autodetect falló: {e}")
+                        gp_path = None
+                if gp_path is not None:
+                    getpos_reader = GetposReader(log_path=gp_path, clock=clock)
+                    getpos_tracker = GetposTracker(max_speed=getattr(cfg.getpos, "max_speed", 350.0), max_age_s=getattr(cfg.getpos, "max_age_s", 2.0))
+        except Exception as e:
+            logger.warning(f"getpos init falló: {e}")
+    else:
+        getpos_reader = _injected_reader
+        getpos_tracker = _injected_tracker
+        getpos_next_press = 0.0
+        getpos_next_poll = 0.0
+        getpos_diagnostics: list[dict] = []
     if conf_override is not None:
         effective_cfg = effective_cfg.model_copy(update={"conf_acquire": conf_override, "conf_keep": min(conf_override, effective_cfg.conf_keep)})
 
@@ -269,23 +284,21 @@ def run_agent_loop(
     save_raw_enabled = bool(getattr(effective_cfg if 'effective_cfg' in locals() else cfg.agent, 'save_raw_enabled', True))
     # re-evaluar con cfg real después de effective_cfg definido? se ajustará luego si necesario
 
-    # guardia de percepción: esperar 6s a 1 lectura válida
-    # tracking pos_valid
+    # guardia de percepción: esperar guard_timeout_s a 1 lectura válida
     total_ticks_pos = 0
     pos_valid_true_ticks = 0
     seconds_without_pos = 0.0
     pos_invalid_since: float | None = None
     last_tick_time = start_t
-    # guardia inicial: mandar F6 a press_hz hasta 6s (solo si no es dry_run, para no romper tests existentes)
     if not dry_run and getpos_reader is not None and getpos_tracker is not None and getattr(getattr(cfg, 'getpos', None), 'enabled', True):
         guard_start = clock()
         guard_next_press = guard_start
         press_hz = float(getattr(cfg.getpos, 'press_hz', 5.0))
+        guard_timeout = float(getattr(cfg.getpos, 'guard_timeout_s', 6.0))
         guard_got = False
-        # intentar leer hasta 6s
         while True:
             now_g = clock()
-            if now_g - guard_start >= 6.0:
+            if now_g - guard_start >= guard_timeout:
                 break
             if now_g >= guard_next_press:
                 try:
@@ -307,18 +320,10 @@ def run_agent_loop(
                         break
             except Exception:
                 pass
-            # evitar busy: si es FakeBackend no sleep, si no sleep 0.02
             try:
-                be = getattr(controller, '_backend', None)
-                if be and be.__class__.__name__ == 'FakeBackend':
-                    # no sleep, solo continuar para que clock avance (fake clock incrementa por llamada)
-                    pass
-                else:
-                    time.sleep(0.02)
+                sleep(0.02)
             except Exception:
-                time.sleep(0.02)
-            # safety para no loop infinito si clock no avanza: en real, time.sleep avanza
-            # en fake, clock avanza por cada llamada, así que loop terminará
+                pass
         if not guard_got:
             msg = "No llegan lecturas de getpos. En la consola del juego ejecutá: exec cs2bot_match. Verificá con: bind f6 (debe responder getpos)."
             try:
@@ -327,12 +332,11 @@ def run_agent_loop(
                 print(msg)
             except Exception:
                 pass
-            # asegurar no movimiento
             try:
                 controller.release_all()
             except Exception:
                 pass
-            raise RuntimeError(msg)
+            raise PerceptionGuardError(msg)
 
     # capture thread
     cap_thread = CaptureThread(capture, clock=clock)
