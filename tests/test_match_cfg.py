@@ -189,14 +189,15 @@ def test_launch_options_contains_insecure() -> None:
     # No debe sugerir -w/-h: el juego debe ocupar todo el monitor porque la captura toma el monitor completo
     assert " -w " not in f" {opts} "
     assert " -h " not in f" {opts} "
-    assert opts == "-insecure -novid -console -windowed -noborder"
+    assert opts == "-insecure -novid -console -condebug -windowed -noborder"
 
     opts2 = render_launch_options(cfg, windowed=False)
     assert "-windowed" not in opts2
     assert "-noborder" not in opts2
     assert "-insecure" in opts2
     assert "-console" in opts2
-    assert opts2 == "-insecure -novid -console"
+    assert "-condebug" in opts2
+    assert opts2 == "-insecure -novid -console -condebug"
 
 
 def test_cli_difficulty_9_fails() -> None:

@@ -1589,19 +1589,22 @@ def match_cfg(
     typer.echo(f"  - {pre_path}")
     typer.echo(f"  - {match_path}")
     typer.echo("")
-    typer.echo("Pasos para usarlos (el proyecto nunca escribe en la carpeta del juego):")
-    typer.echo("  1. Copiá ambos .cfg a mano a:")
-    typer.echo("     <Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/")
-    typer.echo("     (en CS2 la carpeta sigue llamándose 'csgo').")
-    typer.echo("  2. Lanzá CS2 con:")
+    if deploy:
+        typer.echo("Con --deploy: copiados automáticamente a game/csgo/cfg (única escritura permitida en carpeta del juego).")
+    else:
+        typer.echo("Sin --deploy: copiá a mano ambos .cfg a:")
+        typer.echo("     <Steam>/steamapps/common/Counter-Strike Global Offensive/game/csgo/cfg/")
+        typer.echo("     (en CS2 la carpeta sigue llamándose 'csgo').")
+        typer.echo("     Con --deploy se copian automáticamente a game/csgo/cfg (única escritura permitida).")
+    typer.echo("  Lanzá CS2 con:")
     typer.echo(f"     {launch_opts}")
-    typer.echo("     (siempre incluye -insecure; el juego debe ocupar todo el monitor porque la captura toma el monitor completo)")
-    typer.echo("  3. En la consola del menú principal (~), ejecutá:")
+    typer.echo("     (siempre incluye -insecure y -condebug para console.log; el juego debe ocupar todo el monitor porque la captura toma el monitor completo)")
+    typer.echo("  En la consola del menú principal (~), ejecutá:")
     typer.echo(f"     exec cs2bot_pre")
     typer.echo(f"     map {settings.map_name}")
-    typer.echo("  4. Al cargar el mapa, en la consola ejecutá:")
+    typer.echo("  Al cargar el mapa, en la consola ejecutá:")
     typer.echo("     exec cs2bot_match")
-    typer.echo("  5. Opcional, en otra terminal:")
+    typer.echo("  Opcional, en otra terminal:")
     typer.echo("     python -m cs2bot.main gsi-listen --record")
     typer.echo("")
     typer.secho(
@@ -1724,7 +1727,195 @@ def nav_route(
         typer.echo(f"  ... +{len(waypoints)-5} más")
 
 
+@app.command("nav-report")
+def nav_report(
+    log_path: Path = typer.Option(Path("runs/agent/log.jsonl"), "--log", help="Ruta a log.jsonl"),
+    output: Path | None = typer.Option(None, "--output", "-o", help="Archivo salida (default stdout)"),
+) -> None:
+    """Genera reporte navegación desde log.jsonl con thresholds fijos."""
+    import json, statistics, sys
+    # forzar stdout utf-8
+    try:
+        sys.stdout.reconfigure(encoding="utf-8")
+    except Exception:
+        pass
+    lp = Path(log_path)
+    if not lp.exists():
+        typer.secho(f"No existe log {lp}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    try:
+        lines = lp.read_text(encoding="utf-8").splitlines()
+    except Exception as e:
+        typer.secho(f"Error leyendo {lp}: {e}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    entries = []
+    for ln in lines:
+        try:
+            entries.append(json.loads(ln))
+        except:
+            continue
+    if not entries:
+        typer.echo("log vacío")
+        raise typer.Exit(code=0)
+    # duration: last t - first t
+    t0 = float(entries[0].get("t", entries[0].get("time", 0)))
+    t1 = float(entries[-1].get("t", entries[-1].get("time", t0)))
+    duration = t1 - t0 if t1>t0 else len(entries)*0.17
+    # distance: sum deltas distinct ignore >300u
+    dist = 0.0
+    prev = None
+    for e in entries:
+        x = e.get("x", e.get("pos_x"))
+        y = e.get("y", e.get("pos_y"))
+        if x is None or y is None:
+            continue
+        if prev is not None:
+            dx = float(x)-float(prev[0]); dy = float(y)-float(prev[1])
+            d = (dx*dx+dy*dy)**0.5
+            if d <= 300:
+                # distinct check: if same as prev, ignore? spec says deltas distinct
+                if abs(dx)>1e-6 or abs(dy)>1e-6:
+                    dist += d
+            prev = (float(x), float(y))
+        else:
+            prev = (float(x), float(y))
+    # mean PATROL vel: need PATROL entries with pos
+    patrol_entries = [e for e in entries if e.get("state")=="PATROL" or e.get("action_state")=="PATROL"]
+    # if no state, use all
+    if not patrol_entries:
+        patrol_entries = entries
+    # compute mean vel for PATROL via deltas
+    vels = []
+    prev2 = None
+    prev_t = None
+    for e in patrol_entries:
+        x = e.get("x", e.get("pos_x")); y = e.get("y", e.get("pos_y")); t = float(e.get("t", e.get("time", 0)))
+        if x is None or y is None:
+            continue
+        if prev2 is not None and prev_t is not None:
+            dx=float(x)-float(prev2[0]); dy=float(y)-float(prev2[1]); dt=t-prev_t
+            if dt>0:
+                d=(dx*dx+dy*dy)**0.5
+                if d<=300 and (abs(dx)>1e-6 or abs(dy)>1e-6):
+                    vels.append(d/dt)
+        prev2=(float(x), float(y)); prev_t=t
+    mean_vel = sum(vels)/len(vels) if vels else 0.0
+    # movement fraction >=70%: fracción PATROL con vel>50 via distinct deltas
+    move_time=0.0
+    total_patrol_time=0.0
+    # estimate total patrol time as duration * (patrol_entries/len(entries))
+    total_patrol_time = duration * len(patrol_entries)/len(entries) if entries else duration
+    for i in range(1,len(patrol_entries)):
+        e0=patrol_entries[i-1]; e1=patrol_entries[i]
+        x0=e0.get("x",e0.get("pos_x")); y0=e0.get("y",e0.get("pos_y")); t0f=float(e0.get("t",e0.get("time",0)))
+        x1=e1.get("x",e1.get("pos_x")); y1=e1.get("y",e1.get("pos_y")); t1f=float(e1.get("t",e1.get("time",0)))
+        if x0 is None or y0 is None or x1 is None or y1 is None:
+            continue
+        dx=float(x1)-float(x0); dy=float(y1)-float(y0); dt=t1f-t0f
+        if dt<=0: continue
+        d=(dx*dx+dy*dy)**0.5
+        if d>300: continue
+        if abs(dx)<1e-6 and abs(dy)<1e-6:
+            continue
+        vel=d/dt if dt>0 else 0
+        if vel>50:
+            move_time+=dt
+    move_frac = (move_time/total_patrol_time*100) if total_patrol_time>0 else 0
+    # stalls >=1.5s in PATROL with goal
+    stalls=0
+    # detect windows where vel<20? Simplified: displacement <40 in 3s with goal and PATROL
+    # Use pos_history distinct
+    # Build list of (t,x,y,has_goal)
+    hist=[]
+    for e in entries:
+        if e.get("state")!="PATROL" and e.get("action_state")!="PATROL":
+            continue
+        x=e.get("x",e.get("pos_x")); y=e.get("y",e.get("pos_y")); t=float(e.get("t",e.get("time",0)))
+        has_goal = e.get("nav_goal_area") is not None or e.get("nav_path_len",0)>0
+        if x is not None and y is not None:
+            hist.append((t,float(x),float(y),has_goal))
+    # sliding window 1.5s
+    for i in range(len(hist)):
+        t0,x0,y0,g0=hist[i]
+        if not g0: continue
+        for j in range(i+1,len(hist)):
+            t1,x1,y1,g1=hist[j]
+            dt=t1-t0
+            if dt<1.5-1e-6: continue
+            if dt>1.5+0.2: break
+            d=((x1-x0)**2+(y1-y0)**2)**0.5
+            if d<40:
+                stalls+=1
+                break
+    # max without goal
+    max_without=0.0
+    cur_start=None
+    for e in entries:
+        has_goal = e.get("nav_goal_area") is not None or e.get("nav_path_len",0)>0
+        t=float(e.get("t",e.get("time",0)))
+        if not has_goal:
+            if cur_start is None:
+                cur_start=t
+        else:
+            if cur_start is not None:
+                dur=t-cur_start
+                if dur>max_without: max_without=dur
+                cur_start=None
+    if cur_start is not None:
+        dur=t1-cur_start
+        if dur>max_without: max_without=dur
+    # unique areas
+    uniq=len(set(e.get("nav_area") for e in entries if e.get("nav_area") is not None))
+    # A-B-A <20s
+    aba=0
+    # build area visit order with time
+    visits=[]
+    for e in entries:
+        a=e.get("nav_area")
+        if a is not None:
+            visits.append((float(e.get("t",e.get("time",0)), int(a))))
+    # detect A-B-A immediate
+    for i in range(len(visits)-2):
+        t0,a0=visits[i]; t1,a1=visits[i+1]; t2,a2=visits[i+2]
+        if a0==a2 and a0!=a1 and (t2-t0)<20:
+            aba+=1
+    aba_per_min = aba/(duration/60) if duration>0 else 0
+    # outside frames
+    outside=sum(1 for e in entries if e.get("nav_area") is None and e.get("pos_valid"))
+    # median heading_err
+    herrs=[abs(float(e.get("nav_heading_err_deg",0))) for e in entries if e.get("nav_heading_err_deg") is not None]
+    median_herr=statistics.median(herrs) if herrs else 0.0
+    thresholds={
+        "vel>=120": mean_vel>=120,
+        "move>=70": move_frac>=70,
+        "stalls0": stalls==0,
+        "max<=3.0": max_without<=3.0,
+        "outside0": outside==0,
+        "median<=15": median_herr<=15,
+        "retro<=2/min": aba_per_min<=2,
+    }
+    # output
+    out_lines=[]
+    out_lines.append(f"duration: {duration:.1f}s")
+    out_lines.append(f"distance: {dist:.1f}u")
+    out_lines.append(f"mean PATROL vel: {mean_vel:.1f} (thr 120) {'PASS' if thresholds['vel>=120'] else 'FAIL'}")
+    out_lines.append(f"movement >=70%: {move_frac:.1f}% {'PASS' if thresholds['move>=70'] else 'FAIL'}")
+    out_lines.append(f"stalls >=1.5s in PATROL with goal: {stalls} {'PASS' if thresholds['stalls0'] else 'FAIL'}")
+    out_lines.append(f"max without goal: {max_without:.1f}s {'PASS' if thresholds['max<=3.0'] else 'FAIL'}")
+    out_lines.append(f"unique areas: {uniq}")
+    out_lines.append(f"A-B-A<20s: {aba} ({aba_per_min:.1f}/min) {'PASS' if thresholds['retro<=2/min'] else 'FAIL'}")
+    out_lines.append(f"outside frames: {outside} {'PASS' if thresholds['outside0'] else 'FAIL'}")
+    out_lines.append(f"median |heading_err|: {median_herr:.1f} {'PASS' if thresholds['median<=15'] else 'FAIL'}")
+    overall="PASS" if all(thresholds.values()) else "FAIL"
+    out_lines.append(f"overall: {overall}")
+    text="\n".join(out_lines)
+    if output:
+        Path(output).write_text(text+"\n", encoding="utf-8")
+        typer.echo(f"Reporte escrito en {output}")
+    typer.echo(text)
+
 @app.command("launch-options")
+
 def launch_options(
     config_path: Path = typer.Option(
         DEFAULT_CONFIG_PATH,
