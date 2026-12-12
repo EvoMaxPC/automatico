@@ -1643,6 +1643,65 @@ def nav_info(
     # no exit error, just print
 
 
+@app.command("nav-route")
+def nav_route(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    from_pos: str = typer.Option(..., "--from", help="Origen X,Y,Z"),
+    to_pos: str = typer.Option(..., "--to", help="Destino X,Y,Z"),
+    mesh_path: Path | None = typer.Option(None, "--mesh", help="Ruta a .nav (default data/nav/de_dust2.nav)"),
+) -> None:
+    """Calcula ruta A* entre dos puntos."""
+    def parse_tri(s: str) -> tuple[float,float,float]:
+        parts = s.split(",")
+        if len(parts) != 3:
+            typer.secho(f"Formato --from/--to debe ser X,Y,Z, recibido '{s}'", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+        try:
+            return (float(parts[0]), float(parts[1]), float(parts[2]))
+        except ValueError:
+            typer.secho(f"Coordenadas inválidas '{s}'", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1)
+    cfg = _load(config_path)
+    eye = float(getattr(cfg.nav, "eye_height_u", 58.0))
+    default_mesh = Path("data/nav/de_dust2.nav")
+    mp = mesh_path or Path(getattr(cfg.nav, "mesh_path", str(default_mesh)))
+    if not mp.exists():
+        typer.secho(f"No se encontró navmesh en {mp}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    from cs2bot.nav.navmesh import load_navmesh
+    from cs2bot.nav.router import NavRouter, path_length_2d
+    try:
+        mesh = load_navmesh(mp, eye_height_u=eye)
+    except Exception as exc:
+        typer.secho(f"Error cargando navmesh: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    f = parse_tri(from_pos)
+    t = parse_tri(to_pos)
+    router = NavRouter(mesh)
+    a_from = mesh.area_at(f[0], f[1], f[2])
+    a_to = mesh.area_at(t[0], t[1], t[2])
+    if a_from is None:
+        typer.secho(f"No se encontró área origen para {f}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    if a_to is None:
+        typer.secho(f"No se encontró área destino para {t}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    typer.echo(f"origen: {f} -> área {a_from.index} centro {a_from.center}")
+    typer.echo(f"destino: {t} -> área {a_to.index} centro {a_to.center}")
+    waypoints = router.navmesh_path_between(f, t)
+    if waypoints is None:
+        typer.secho("No hay camino entre origen y destino (bloqueado o componentes distintos)", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1)
+    length = path_length_2d(waypoints)
+    typer.echo(f"waypoints: {len(waypoints)}")
+    typer.echo(f"longitud: {length:.2f}")
+    # primeros 5
+    for i, wp in enumerate(waypoints[:5]):
+        typer.echo(f"  {i}: {wp[0]:.2f},{wp[1]:.2f},{wp[2]:.2f}")
+    if len(waypoints) > 5:
+        typer.echo(f"  ... +{len(waypoints)-5} más")
+
+
 @app.command("launch-options")
 def launch_options(
     config_path: Path = typer.Option(
