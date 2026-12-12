@@ -1029,6 +1029,35 @@ def run_agent_loop(
                             nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                     except Exception as e:
                         logger.debug(f"nav stuck check error {e}")
+                    # progress independiente de W: desplazamiento <60 en 3s => stall
+                    try:
+                        if nav_x is not None and nav_y is not None:
+                            prog = nav_policy.check_progress((float(nav_x), float(nav_y), float(nav_z or 0)), now)
+                            if prog == "progress_stall":
+                                # si heading >20 corregir giro, else bloquear arista
+                                try:
+                                    herr = float(nav_diag_heading_err or 0)
+                                    thresh = float(getattr(getattr(cfg, 'nav', None), 'progress_heading_thresh_deg', 20.0))
+                                except:
+                                    herr, thresh = 0, 20.0
+                                if abs(herr) > thresh:
+                                    nav_diag_event = "progress_stall"
+                                    nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
+                                    # no bloquea, solo replan para corregir giro
+                                    nav_current_path = None
+                                    nav_replans += 1
+                                else:
+                                    edge = nav_policy._last_edge
+                                    if edge:
+                                        nav_blocked_set.add(edge)
+                                        nav_policy.blocked_edges.add(edge)
+                                        nav_policy.blocked_edges.add((edge[1], edge[0]))
+                                    nav_diag_event = f"blocked_edge:{edge[0]}-{edge[1]}" if edge else "progress_stall"
+                                    nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
+                                    nav_current_path = None
+                                    nav_replans += 1
+                    except Exception as e:
+                        logger.debug(f"progress check error {e}")
                     # goal selection and locomotion when PATROL
                     if action.state == "PATROL" and current_area is not None:
                         if nav_without_goal_start is None:
@@ -1139,7 +1168,13 @@ def run_agent_loop(
                                 nav_diag_event = f"replan:exception:{e}"
                                 nav_event_counts[nav_diag_event] = nav_event_counts.get(nav_diag_event,0)+1
                     else:
-                        # not PATROL, reset without goal timer if needed
+                        # ENGAGE/ACQUIRE/SEARCH: limpiar W y giros pendientes
+                        try:
+                            if nav_locomotion:
+                                nav_locomotion._ensure_forward(False)
+                            controller.key_up(cfg.keys.forward)
+                        except:
+                            pass
                         if nav_without_goal_start is not None:
                             without = now - nav_without_goal_start
                             if without > nav_max_without_goal:

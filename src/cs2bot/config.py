@@ -150,6 +150,14 @@ class NavConfig(BaseModel):
     model_config = ConfigDict(frozen=True)
     mesh_path: str = Field(default="data/nav/de_dust2.nav")
     eye_height_u: float = Field(default=58.0, ge=0, le=200, description="Altura ojo sobre piso navmesh")
+    progress_min_disp_u: float = Field(default=60.0, ge=1, le=500, description="Desplazamiento mínimo en ventana para progreso")
+    progress_window_s: float = Field(default=3.0, ge=0.5, le=10.0, description="Ventana para detectar progreso")
+    progress_heading_thresh_deg: float = Field(default=20.0, ge=1, le=90, description="Umbral heading para decidir giro vs bloqueo")
+    small_component_max_areas: int = Field(default=50, ge=1, le=500, description="Componente pequeña que dispara meta inmediata")
+    antivaven_window_s: float = Field(default=20.0, ge=1, le=60, description="Ventana anti vaivén A-B-A")
+    turn_settle_s: float = Field(default=0.15, ge=0.0, le=0.5, description="Settle tras comando giro antes de nueva lectura")
+    cpd_est_min_factor: float = Field(default=0.25, ge=0.1, le=1.0)
+    cpd_est_max_factor: float = Field(default=4.0, ge=1.0, le=10.0)
 
 class ExperimentConfig(BaseModel):
     """Parámetros del experimento (dónde se guardan los resultados)."""

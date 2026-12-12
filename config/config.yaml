@@ -58,6 +58,18 @@ getpos:
   max_speed: 350.0
   guard_timeout_s: 6.0
 
+nav:
+  mesh_path: "data/nav/de_dust2.nav"
+  eye_height_u: 58.0
+  progress_min_disp_u: 60.0
+  progress_window_s: 3.0
+  progress_heading_thresh_deg: 20.0
+  small_component_max_areas: 50
+  antivaven_window_s: 20.0
+  turn_settle_s: 0.15
+  cpd_est_min_factor: 0.25
+  cpd_est_max_factor: 4.0
+
 experiment:
   output_dir: "runs"
 

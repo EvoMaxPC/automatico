@@ -23,6 +23,9 @@ class NavGoalPolicy:
         self._without_goal_since: Optional[float] = None
         self._last_goal_time: Optional[float] = None
         self._heading_samples: List[float] = []
+        self._goal_times: Dict[int,float] = {}
+        self._last_goal: Optional[int] = None
+        self._progress_history: List[Tuple[float, Tuple[float,float,float]]] = []
         # stuck detection
         self._stuck_since: Optional[float] = None
         self._last_edge: Optional[Tuple[int,int]] = None
@@ -55,6 +58,14 @@ class NavGoalPolicy:
             return current_area
         # scoring
         cur_c = self.mesh.areas[current_area].center
+        # small component immediate meta: if component size <50, prefer farthest quickly (no extra penalty for recent)
+        is_small = len(reachable) < getattr(getattr(self.config, 'nav', None), 'small_component_max_areas', 50) if self.config else False
+        # anti-vaivén window
+        try:
+            av_window = float(getattr(getattr(self.config, 'nav', None), 'antivaven_window_s', 20.0))
+        except:
+            av_window = 20.0
+        now_t = getattr(self, '_now_for_select', None)  # injected by runner if available else skip time check
         best = None
         best_score = -1e9
         scores: Dict[int,float] = {}
@@ -67,12 +78,18 @@ class NavGoalPolicy:
             if 800 <= dist <= 2500:
                 score += 50.0
             elif dist < 800:
-                # small penalty for close, but not too much
                 score -= (800 - dist) * 0.01
             else:
                 score -= (dist - 2500) * 0.005
             if cand in self.visited[-6:]:
                 score -= 1000.0
+            # anti-vaivén: si cand fue visitado hace <window y arista no bloqueada, penalizar fuerte
+            if not is_small and now_t is not None and cand in self._goal_times:
+                last_t = self._goal_times.get(cand, 0)
+                if now_t - last_t < av_window:
+                    # verificar si arista entre current y cand está bloqueada (directa) - si bloqueada permitir
+                    if (current_area, cand) not in self.blocked_edges and (cand, current_area) not in self.blocked_edges:
+                        score -= 5000.0
             scores[cand] = score
             if score > best_score:
                 best_score = score
@@ -116,10 +133,44 @@ class NavGoalPolicy:
         self.visited.append(best)
         if len(self.visited) > 200:
             self.visited = self.visited[-200:]
+        # registrar tiempo para anti-vaivén
+        try:
+            if now_t is not None:
+                self._goal_times[best] = float(now_t)
+                self._last_goal = best
+        except:
+            pass
         # reset without goal timer
         self._without_goal_since = None
         self._last_goal_time = None
         return best
+
+    def check_progress(self, pos: Tuple[float,float,float], now: float) -> Optional[str]:
+        """Progreso independiente de W: desplazamiento < min_disp en ventana => stall.
+        Retorna 'progress_stall' si detecta, else None. Usa config nav params."""
+        try:
+            min_disp = float(getattr(getattr(self.config, 'nav', None), 'progress_min_disp_u', 60.0))
+            window = float(getattr(getattr(self.config, 'nav', None), 'progress_window_s', 3.0))
+        except:
+            min_disp, window = 60.0, 3.0
+        self._progress_history.append((float(now), pos))
+        # limpiar viejas
+        cutoff = now - window
+        while self._progress_history and self._progress_history[0][0] < cutoff:
+            self._progress_history.pop(0)
+        if len(self._progress_history) < 2:
+            return None
+        # si ventana completa (now - first >= window*0.9) y desplazamiento < min_disp => stall
+        t0, p0 = self._progress_history[0]
+        if now - t0 < window * 0.9:
+            return None
+        dx = pos[0] - p0[0]; dy = pos[1] - p0[1]
+        dist = math.hypot(dx, dy)
+        if dist < min_disp:
+            # reset history para no disparar continuo
+            self._progress_history.clear()
+            return "progress_stall"
+        return None
 
     def observe(self, current_area: Optional[int], detections, state: str, now: float):
         """Actualizar heat y tracking. Llamar cada tick. state ENGAGE guarda heat."""
