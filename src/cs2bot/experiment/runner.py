@@ -123,7 +123,7 @@ def run_experiment(
 
     rows: list[dict[str, Any]] = []
     # importar run_agent_loop lazily
-    from cs2bot.agent.runner import run_agent_loop
+    from cs2bot.agent.runner import run_agent_loop, PerceptionGuardError
 
     for ep in range(1, episodes + 1):
         # check emergency before episode
@@ -158,15 +158,15 @@ def run_experiment(
                 clock=clock,
                 focus_check=lambda: True,  # en experimento también usar foco real; pero para tests inyectamos True
             )
+        except PerceptionGuardError:
+            # error fatal de percepción: abortar experimento completo sin escribir fila Nones
+            raise
         except Exception as e:
-            # guardar error y continuar? pero marcar no completado?
-            # para no perder lo hecho, registrar fila con error?
-            # aquí abortamos episodio y marcamos completed false si emergency, sino continuamos
             if emergency and getattr(emergency, "triggered", False):
                 meta["completed"] = False
                 break
-            # si otro error, registrar fila vacía con error?
-            run_result = {"shots": None, "bursts": None, "stuck": None, "stuck_time": None, "acquire_timeouts": None, "paused": None, "paused_time": None, "dead_time": None, "fps": None, "state_time": {}, "state_episodes": {}}
+            # otros errores: registrar fila con error explícito y Nones, sin crashear métricas
+            run_result = {"shots": None, "bursts": None, "stuck": None, "stuck_time": None, "acquire_timeouts": None, "paused": None, "paused_time": None, "dead_time": None, "fps": None, "state_time": {}, "state_episodes": {}, "error": str(e)}
 
         # snapshot end robusto
         try:

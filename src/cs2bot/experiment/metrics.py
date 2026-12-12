@@ -227,8 +227,25 @@ EPISODE_CSV_COLUMNS = [
 ]
 
 
+def _num(x, default=0.0):
+    """Helper robusto: si x es None -> default, si no float(x) con fallback."""
+    if x is None:
+        return float(default)
+    try:
+        return float(x)
+    except Exception:
+        return float(default)
+
+def _int0(x, default=0):
+    if x is None:
+        return int(default)
+    try:
+        return int(x)
+    except Exception:
+        return int(default)
+
 def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats: dict, gsi_end_stats: dict, log_path: Path) -> dict[str, Any]:
-    """Construye dict fila para episodes.csv. Incluye stats_reset."""
+    """Construye dict fila para episodes.csv. Tolera None en todos los campos."""
     delta, stats_reset = delta_stats(gsi_start_stats, gsi_end_stats)
     kills = delta.get("kills")
     deaths = delta.get("deaths")
@@ -244,16 +261,31 @@ def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats:
         except Exception:
             shots_per_kill = None
 
-    # tiempos por estado
-    state_time = run_result.get("state_time", {}) or {}
-    state_episodes = run_result.get("state_episodes", {}) or {}
-    # helper para obtener time/episodios con default 0
+    # tiempos por estado — toleran None
+    state_time = run_result.get("state_time") or {}
+    if not isinstance(state_time, dict):
+        state_time = {}
+    state_episodes = run_result.get("state_episodes") or {}
+    if not isinstance(state_episodes, dict):
+        state_episodes = {}
     def t_state(name):
-        return round(float(state_time.get(name, 0.0)), 2)
+        v = state_time.get(name, 0.0)
+        return round(_num(v, 0.0), 2)
     def e_state(name):
-        return int(state_episodes.get(name, 0))
+        v = state_episodes.get(name, 0)
+        return _int0(v, 0)
 
     median_err, pct_under, median_lat = median_and_pct_engage(log_path)
+
+    # stuck_maneuver_s con tolerancia None
+    try:
+        raw_sms = run_result.get("stuck_maneuver_s", None)
+        if raw_sms is None:
+            # fallback a state_time STUCK_MANEUVER
+            raw_sms = state_time.get("STUCK_MANEUVER", 0.0) if isinstance(state_time, dict) else 0.0
+        stuck_maneuver_s_val = round(_num(raw_sms, 0.0), 2)
+    except Exception:
+        stuck_maneuver_s_val = 0.0
 
     row = {
         "episode": episode_idx,
@@ -279,14 +311,14 @@ def compute_episode_metrics(episode_idx: int, run_result: dict, gsi_start_stats:
         "episodes_DEAD": e_state("DEAD"),
         "episodes_STUCK_MANEUVER": e_state("STUCK_MANEUVER"),
         "stuck_total": run_result.get("stuck_total", run_result.get("stuck")),
-        "stuck_by_time": run_result.get("stuck_by_time", 0),
-        "stuck_by_motion": run_result.get("stuck_by_motion", 0),
-        "stuck_maneuver_s": round(float(run_result.get("stuck_maneuver_s", run_result.get("state_time", {}).get("STUCK_MANEUVER", 0.0) if isinstance(run_result.get("state_time"), dict) else 0.0)), 2),
+        "stuck_by_time": run_result.get("stuck_by_time", 0) if run_result.get("stuck_by_time") is not None else 0,
+        "stuck_by_motion": run_result.get("stuck_by_motion", 0) if run_result.get("stuck_by_motion") is not None else 0,
+        "stuck_maneuver_s": stuck_maneuver_s_val,
         "acquire_timeouts": run_result.get("acquire_timeouts"),
         "paused": run_result.get("paused"),
         "paused_time": run_result.get("paused_time"),
-        "dead_time": round(float(run_result.get("dead_time", 0.0)), 2),
-        "fps": round(float(run_result.get("fps", 0.0)), 2),
+        "dead_time": round(_num(run_result.get("dead_time", 0.0), 0.0), 2),
+        "fps": round(_num(run_result.get("fps", 0.0), 0.0), 2),
         "median_err_x_engage": median_err,
         "pct_engage_under_15": pct_under,
         "median_latency_e2e_ms": median_lat,
