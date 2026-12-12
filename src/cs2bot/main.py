@@ -346,6 +346,16 @@ def run(
     except KeyboardInterrupt:
         typer.echo("Interrumpido Ctrl+C")
     except Exception as exc:
+        # PerceptionGuardError debe salir con código 2 y sin traceback
+        try:
+            from cs2bot.agent.runner import PerceptionGuardError
+            if isinstance(exc, PerceptionGuardError):
+                typer.echo(str(exc))
+                raise typer.Exit(code=2)
+        except typer.Exit:
+            raise
+        except Exception:
+            pass
         typer.secho(f"Error en agente: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     finally:
@@ -528,6 +538,15 @@ def experiment(
     except KeyboardInterrupt:
         typer.echo("Interrumpido Ctrl+C")
     except Exception as exc:
+        try:
+            from cs2bot.agent.runner import PerceptionGuardError
+            if isinstance(exc, PerceptionGuardError):
+                typer.echo(str(exc))
+                raise typer.Exit(code=2)
+        except typer.Exit:
+            raise
+        except Exception:
+            pass
         typer.secho(f"Error en experimento: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     finally:
@@ -1619,6 +1638,9 @@ def nav_info(
     typer.echo(f"NA: {len(mesh.areas)}")
     typer.echo(f"bbox: x {bbox['xmin']:.2f}..{bbox['xmax']:.2f} y {bbox['ymin']:.2f}..{bbox['ymax']:.2f} z {bbox['zmin']:.2f}..{bbox['zmax']:.2f}")
     typer.echo(f"aristas: {mesh.edge_count()}")
+    typer.echo(f"aristas_compartidas_unicas: {mesh.edge_count()}")
+    typer.echo(f"pares_de_areas_unicos: {mesh.neighbor_pair_count()}")
+    typer.echo(f"aristas_dirigidas: {mesh.directed_edge_count()}")
     typer.echo(f"componentes: {len(comps)}")
     typer.echo(f"mayor: {largest}")
     # verificación 8 coords reales
