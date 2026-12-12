@@ -106,6 +106,7 @@ class Locomotion:
         self._forward_held = False
         self._path: Optional[List[Tuple[float,float,float]]] = None
         self._last_waypoint_neighbors: Optional[int] = None
+        self._pauses: List[float] = []  # for testing timing
 
     def _ensure_forward(self, hold: bool):
         if hold and not self._forward_held:
@@ -122,11 +123,11 @@ class Locomotion:
             self._forward_held = False
 
     def _pause(self, sec: float):
+        self._pauses.append(float(sec))
         # avoid real sleep for FakeBackend (tests)
         try:
             be = getattr(self.controller, '_backend', None)
             if be is not None:
-                # if FakeBackend, don't sleep
                 if be.__class__.__name__ == 'FakeBackend':
                     return
         except Exception:
@@ -306,7 +307,7 @@ class Locomotion:
             # girar sin caminar
             self._ensure_forward(False)
             self._mouse_turn(error)  # turn by error degrees (or clamped)
-            return {"replan": False, "turn": True, "yaw": yaw, "error": error, "target_yaw": target_yaw}
+            return {"replan": False, "turn": True, "yaw": yaw, "error": error, "target_yaw": target_yaw, "look_ahead": look_ahead_used}
         else:
             # mantener W
             self._ensure_forward(True)
