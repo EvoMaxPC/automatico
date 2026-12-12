@@ -144,6 +144,12 @@ class ShowposConfig(BaseModel):
         return v
 
 
+class NavConfig(BaseModel):
+    """Configuración de navmesh."""
+    model_config = ConfigDict(frozen=True)
+    mesh_path: str = Field(default="data/nav/de_dust2.nav")
+    eye_height_u: float = Field(default=58.0, ge=0, le=200, description="Altura ojo sobre piso navmesh")
+
 class ExperimentConfig(BaseModel):
     """Parámetros del experimento (dónde se guardan los resultados)."""
 
@@ -358,6 +364,7 @@ class AppConfig(BaseModel):
     agent: AgentConfig = Field(default_factory=AgentConfig)
     showpos: ShowposConfig = Field(default_factory=ShowposConfig)
     getpos: GetposConfig = Field(default_factory=GetposConfig)
+    nav: NavConfig = Field(default_factory=NavConfig)
 
 
 class ConfigError(Exception):

@@ -1593,6 +1593,56 @@ def match_cfg(
     typer.echo("Nota: los cvars de CS2 cambian entre actualizaciones. 'Unknown command' es inofensivo, pero reportalo.")
 
 
+@app.command("nav-info")
+def nav_info(
+    config_path: Path = typer.Option(DEFAULT_CONFIG_PATH, "--config", "-c", help=CONFIG_OPTION_HELP),
+    mesh_path: Path | None = typer.Option(None, "--mesh", help="Ruta a .nav (default data/nav/de_dust2.nav)"),
+) -> None:
+    """Info de navmesh: NV NA bbox aristas componentes mayor + verifica 8 coords."""
+    cfg = _load(config_path)
+    eye = float(getattr(cfg.nav, "eye_height_u", 58.0))
+    default_mesh = Path("data/nav/de_dust2.nav")
+    mp = mesh_path or Path(getattr(cfg.nav, "mesh_path", str(default_mesh)))
+    if not mp.exists():
+        typer.secho(f"No se encontró navmesh en {mp} (esperado NV=3015 NA=2242). Verifica data/nav/de_dust2.nav", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from None
+    from cs2bot.nav.navmesh import load_navmesh
+    try:
+        mesh = load_navmesh(mp, eye_height_u=eye)
+    except Exception as exc:
+        typer.secho(f"Error cargando navmesh: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    bbox = mesh.bbox()
+    comps = mesh.components()
+    largest = max((len(c) for c in comps), default=0)
+    typer.echo(f"NV: {len(mesh.vertices)}")
+    typer.echo(f"NA: {len(mesh.areas)}")
+    typer.echo(f"bbox: x {bbox['xmin']:.2f}..{bbox['xmax']:.2f} y {bbox['ymin']:.2f}..{bbox['ymax']:.2f} z {bbox['zmin']:.2f}..{bbox['zmax']:.2f}")
+    typer.echo(f"aristas: {mesh.edge_count()}")
+    typer.echo(f"componentes: {len(comps)}")
+    typer.echo(f"mayor: {largest}")
+    # verificación 8 coords reales
+    coords = [
+        (-346.17,472.15,59.15),
+        (642.65,1070.35,64.90),
+        (1083.50,917.45,62.81),
+        (1355.48,861.93,54.40),
+        (1409.49,1236.80,52.92),
+        (1415.01,1924.24,53.85),
+        (1371.34,2138.29,58.09),
+        (1169.50,2893.21,191.00),
+    ]
+    for (x,y,z) in coords:
+        area = mesh.area_at(x,y,z)
+        if area is None:
+            typer.echo(f"coord ({x},{y},{z}) -> None (fuera)")
+        else:
+            typer.echo(f"coord ({x},{y},{z}) -> area {area.index} center {area.center[0]:.1f},{area.center[1]:.1f},{area.center[2]:.1f}")
+    # also check specific bbox extents for test sanity
+    # expected x -2202..1786 y -1161..3116 z -182..196 approx (allow small tolerance)
+    # no exit error, just print
+
+
 @app.command("launch-options")
 def launch_options(
     config_path: Path = typer.Option(
