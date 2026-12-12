@@ -1502,6 +1502,11 @@ def match_cfg(
         "--out-dir",
         help="Carpeta de salida (por defecto <experiment.output_dir>/match).",
     ),
+    deploy: bool = typer.Option(
+        False,
+        "--deploy",
+        help="Copiar los .cfg generados a game/csgo/cfg (resolviendo ruta Steam desde config).",
+    ),
 ) -> None:
     """Genera cs2bot_pre.cfg y cs2bot_match.cfg para partida contra bots."""
     cfg = _load(config_path)
@@ -1545,6 +1550,18 @@ def match_cfg(
     except OSError as exc:
         typer.secho(f"No se pudo escribir los cfg: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
+
+    if deploy:
+        try:
+            from cs2bot.match.cfg import deploy_match_cfgs_to_game
+            dest_pre, dest_match = deploy_match_cfgs_to_game(pre_path, match_path, cfg)
+            typer.echo(f"Copiados a juego: {dest_pre} , {dest_match}")
+        except FileNotFoundError as exc:
+            typer.secho(f"Error: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
+        except OSError as exc:
+            typer.secho(f"No se pudo copiar a juego: {exc}", fg=typer.colors.RED, err=True)
+            raise typer.Exit(code=1) from exc
 
     launch_opts = render_launch_options(cfg)
 

@@ -20,6 +20,7 @@ class GameConfig(BaseModel):
 
     process_name: str = Field(min_length=1)
     window_title: str = Field(min_length=1)
+    install_path: str | None = Field(default=None, description="Ruta base de CS2 / Steam (opcional, para deploy cfg)")
 
 
 class GsiConfig(BaseModel):

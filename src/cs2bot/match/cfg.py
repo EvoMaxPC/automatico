@@ -113,6 +113,50 @@ def write_match_cfgs(
     return pre_path, match_path
 
 
+def resolve_game_cfg_dir(cfg: AppConfig | None = None) -> Path:
+    """Resuelve <Steam>/.../game/csgo/cfg desde config o registro Windows."""
+    # 1) si config tiene game.install_path, usarlo
+    try:
+        if cfg is not None and hasattr(cfg.game, "install_path"):
+            p = getattr(cfg.game, "install_path", None)
+            if p:
+                cand = Path(p) / "game" / "csgo" / "cfg"
+                return cand
+    except Exception:
+        pass
+    # 2) registro Windows
+    import sys
+    if sys.platform == "win32":
+        try:
+            import winreg
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Valve\Steam") as key:
+                steam_path, _ = winreg.QueryValueEx(key, "SteamPath")
+                if steam_path:
+                    return Path(steam_path) / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
+        except Exception:
+            pass
+        # fallback
+        fallback = Path(r"C:\Program Files (x86)\Steam") / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
+        return fallback
+    # Linux: fallback para tests muestra ruta buscada
+    return Path(r"C:\Program Files (x86)\Steam") / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
+
+
+def deploy_match_cfgs_to_game(pre_path: Path, match_path: Path, cfg: AppConfig | None = None) -> tuple[Path, Path]:
+    """Copia los cfg generados a la carpeta del juego. Solo escribe ahí, nunca en otra parte."""
+    game_cfg_dir = resolve_game_cfg_dir(cfg)
+    if not game_cfg_dir.exists():
+        raise FileNotFoundError(f"No se pudo resolver carpeta cfg del juego, buscada: {game_cfg_dir} -- verificá SteamPath y que CS2 esté instalado")
+    # nunca escribir en steamapps excepto este destino explícito; validar que es exactamente cfg
+    # copiar
+    import shutil
+    dest_pre = game_cfg_dir / PRE_CFG_FILENAME
+    dest_match = game_cfg_dir / MATCH_CFG_FILENAME
+    shutil.copy2(pre_path, dest_pre)
+    shutil.copy2(match_path, dest_match)
+    return dest_pre, dest_match
+
+
 def render_launch_options(config: AppConfig, windowed: bool = True) -> str:
     """Devuelve las launch options recomendadas.
 
