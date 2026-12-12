@@ -113,8 +113,8 @@ def write_match_cfgs(
     return pre_path, match_path
 
 
-def resolve_game_cfg_dir(cfg: AppConfig | None = None) -> Path:
-    """Resuelve <Steam>/.../game/csgo/cfg desde config o registro Windows."""
+def resolve_game_cfg_dir(cfg: AppConfig | None = None, registry_reader=None, fallback_candidates=None) -> Path:
+    """Resuelve <Steam>/.../game/csgo/cfg desde config o registro Windows. Inyectable para tests."""
     # 1) si config tiene game.install_path, usarlo
     try:
         if cfg is not None and hasattr(cfg.game, "install_path"):
@@ -124,7 +124,23 @@ def resolve_game_cfg_dir(cfg: AppConfig | None = None) -> Path:
                 return cand
     except Exception:
         pass
-    # 2) registro Windows
+    # 2) registro Windows (inyectable)
+    if registry_reader is not None:
+        try:
+            steam_path = registry_reader()
+            if steam_path:
+                return Path(steam_path) / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
+        except Exception:
+            pass
+        # si registry_reader inyectado y falla/vacío, no usar fallback por defecto si fallback_candidates explícitamente vacío
+        if fallback_candidates is not None:
+            if not fallback_candidates:
+                # explícitamente vacío -> no encontrar
+                raise FileNotFoundError(f"No se pudo resolver carpeta cfg del juego, buscada: {fallback_candidates or 'no candidatos'}")
+            for cand in fallback_candidates:
+                return Path(cand)
+        # si fallback no especificado, caer a raise
+        raise FileNotFoundError("No se pudo resolver carpeta cfg del juego, buscada: registry vacío y sin fallback")
     import sys
     if sys.platform == "win32":
         try:
@@ -135,10 +151,20 @@ def resolve_game_cfg_dir(cfg: AppConfig | None = None) -> Path:
                     return Path(steam_path) / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
         except Exception:
             pass
-        # fallback
+        # fallback inyectable o por defecto
+        if fallback_candidates is not None:
+            if not fallback_candidates:
+                raise FileNotFoundError("No se pudo resolver carpeta cfg del juego, buscada: sin candidatos fallback")
+            for cand in fallback_candidates:
+                return Path(cand)
         fallback = Path(r"C:\Program Files (x86)\Steam") / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
         return fallback
-    # Linux: fallback para tests muestra ruta buscada
+    # Linux: fallback para tests muestra ruta buscada (también inyectable)
+    if fallback_candidates is not None:
+        if not fallback_candidates:
+            raise FileNotFoundError("No se pudo resolver carpeta cfg del juego, buscada: sin candidatos fallback")
+        for cand in fallback_candidates:
+            return Path(cand)
     return Path(r"C:\Program Files (x86)\Steam") / "steamapps" / "common" / "Counter-Strike Global Offensive" / "game" / "csgo" / "cfg"
 
 
