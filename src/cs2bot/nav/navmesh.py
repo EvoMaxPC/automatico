@@ -37,28 +37,25 @@ class NavMesh:
             center = (cx, cy, cz)
             z = cz  # spec .z
             self.areas.append(NavArea(index=idx, vertex_indices=list(vi), vertices=verts, center=center, z=z))
-        # build adjacency = par índices consecutivos compartido ambos órdenes
-        # edge -> list of area idx
+        # build adjacency = arista completa compartida (mismo par de índices de vértice)
+        # Definición correcta: dos áreas son vecinas si comparten exactamente los mismos dos vértices consecutivos (orden irrelevant)
         edge_to_areas: Dict[Tuple[int,int], List[int]] = {}
         for area in self.areas:
             n = len(area.vertex_indices)
             for i in range(n):
                 a = area.vertex_indices[i]
                 b = area.vertex_indices[(i+1) % n]
-                # undirected edge key normalized? But spec says par índices consecutivos compartido ambos órdenes -> need directed check
-                # We'll store both orders as same undirected edge for adjacency: key = tuple(sorted((a,b)))
-                key = (a,b) if a < b else (b,a)  # normalized for unique
-                # Actually we need to detect consecutive in either order, so normalized works
-                # But we need to ensure we only count edges that appear as consecutive in both areas
-                # So map normalized edge to areas containing that exact adjacency
+                key = (a,b) if a < b else (b,a)  # undirected normalized
                 edge_to_areas.setdefault(key, []).append(area.index)
-        # Now neighbors: two areas are neighbors if they share an edge (i.e., appear in same list with len>=2)
-        for areas_sharing in edge_to_areas.values():
-            if len(areas_sharing) >= 2:
-                for i in areas_sharing:
-                    for j in areas_sharing:
-                        if i != j:
-                            self.areas[i].neighbors.add(j)
+        # almacenar para métricas
+        self._edge_to_areas: Dict[Tuple[int,int], List[int]] = edge_to_areas
+        self._shared_edges: Dict[Tuple[int,int], List[int]] = {k:v for k,v in edge_to_areas.items() if len(v) >= 2}
+        # neighbors: comparten arista completa
+        for areas_sharing in self._shared_edges.values():
+            for i in areas_sharing:
+                for j in areas_sharing:
+                    if i != j:
+                        self.areas[i].neighbors.add(j)
         # cache bbox
         self._bbox_cache = None
         self._components_cache = None
@@ -99,16 +96,64 @@ class NavMesh:
         return comps
 
     def edge_count(self) -> int:
-        """Number of unique undirected edges (including border)."""
+        """Aristas compartidas únicas no dirigidas (cada par de vértice que aparece en ≥2 áreas)."""
+        try:
+            return len(self._shared_edges)
+        except AttributeError:
+            # fallback recompute
+            edges: Set[Tuple[int,int]] = set()
+            for area in self.areas:
+                n = len(area.vertex_indices)
+                for i in range(n):
+                    a = area.vertex_indices[i]
+                    b = area.vertex_indices[(i+1) % n]
+                    key = (a,b) if a < b else (b,a)
+                    edges.add(key)
+            # but we need shared only: need edge_to_areas
+            edge_to_areas: Dict[Tuple[int,int], int] = {}
+            for k in edges:
+                pass
+            # if no cache, compute shared via neighbor logic (approx via counting)
+            # simplest: count edges that appear in >=2 areas by scanning
+            cnt: Dict[Tuple[int,int], int] = {}
+            for area in self.areas:
+                n = len(area.vertex_indices)
+                for i in range(n):
+                    a = area.vertex_indices[i]; b = area.vertex_indices[(i+1)%n]
+                    key = (a,b) if a < b else (b,a)
+                    cnt[key] = cnt.get(key, 0) + 1
+            return sum(1 for v in cnt.values() if v >= 2)
+
+    def directed_edge_count(self) -> int:
+        """Aristas compartidas dirigidas (2 por cada no dirigida)."""
+        try:
+            return len(self._shared_edges) * 2
+        except AttributeError:
+            return self.edge_count() * 2
+
+    def shared_edge_count(self) -> int:
+        """Alias de edge_count para claridad."""
+        return self.edge_count()
+
+    def total_edge_count(self) -> int:
+        """Total de aristas únicas incluyendo borde (no compartidas)."""
         edges: Set[Tuple[int,int]] = set()
         for area in self.areas:
             n = len(area.vertex_indices)
             for i in range(n):
-                a = area.vertex_indices[i]
-                b = area.vertex_indices[(i+1) % n]
+                a = area.vertex_indices[i]; b = area.vertex_indices[(i+1)%n]
                 key = (a,b) if a < b else (b,a)
                 edges.add(key)
         return len(edges)
+
+    def neighbor_pair_count(self) -> int:
+        """Pares únicos de áreas vecinas (cada par cuenta una vez, aunque compartan >1 arista)."""
+        pairs: Set[Tuple[int,int]] = set()
+        for area in self.areas:
+            for nb in area.neighbors:
+                a, b = (area.index, nb) if area.index < nb else (nb, area.index)
+                pairs.add((a, b))
+        return len(pairs)
 
     def _point_in_polygon_2d(self, x: float, y: float, poly: List[Tuple[float,float,float]]) -> bool:
         """Ray casting 2D, includes boundary as inside."""
@@ -181,11 +226,22 @@ class NavMesh:
 
     # For compatibility, allow .center/.z/.vertices/.neighbors access via areas[i]
 
+_NAVMESH_CACHE: dict[tuple[str, float, float], NavMesh] = {}
+
 def load_navmesh(path: Path | str, eye_height_u: float = 58.0) -> NavMesh:
-    """Load navmesh from .nav file following spec exact."""
+    """Load navmesh from .nav file following spec exact. Cache por (ruta,resolved,mtime,eye)."""
     p = Path(path)
     if not p.exists():
         raise FileNotFoundError(f"No existe navmesh: {p}")
+    # cache lookup
+    try:
+        resolved = str(p.resolve())
+        mtime = float(p.stat().st_mtime)
+        cache_key = (resolved, mtime, float(eye_height_u))
+        if cache_key in _NAVMESH_CACHE:
+            return _NAVMESH_CACHE[cache_key]
+    except Exception:
+        cache_key = None
     data = p.read_bytes()
     # magic
     if len(data) < 4 or data[0:4] != MAGIC:
@@ -264,6 +320,12 @@ def load_navmesh(path: Path | str, eye_height_u: float = 58.0) -> NavMesh:
     mesh._nv = NV
     mesh._na = NA
     mesh._off_end = off
+    # store cache
+    try:
+        if cache_key is not None:
+            _NAVMESH_CACHE[cache_key] = mesh
+    except Exception:
+        pass
     return mesh
 
 # Helper for synthetic grids

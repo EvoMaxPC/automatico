@@ -1,6 +1,6 @@
-"""Fixture global para evitar que los tests abran ventanas reales y chequeos de foco."""
-
+"""Fixture global para evitar que los tests abran ventanas reales, chequeos de foco y hermeticidad."""
 from __future__ import annotations
+import pathlib
 
 import pytest
 
@@ -108,4 +108,49 @@ def _fake_foreground(monkeypatch, request):
     except Exception:
         pass
 
+    yield
+
+@pytest.fixture(autouse=True)
+def _hermetic_env(monkeypatch, request):
+    """Hermeticidad: evita que tests dependan de máquina real (console.log, Steam, navmesh). Se desactiva con @pytest.mark.real_env."""
+    if request.node.get_closest_marker("real_env"):
+        yield
+        return
+    # (i) autodetección getpos -> FileNotFoundError
+    try:
+        import cs2bot.vision.getpos as gp_mod
+        def _fake_resolve(*_a, **_kw):
+            raise FileNotFoundError("hermetic: no console.log autodetect en tests")
+        monkeypatch.setattr(gp_mod, "resolve_getpos_log_path", _fake_resolve, raising=False)
+    except Exception:
+        pass
+    # (ii) resolve_game_cfg_dir -> no encontrado (respeta install_path y llamadas explícitas con inyección)
+    try:
+        import cs2bot.match.cfg as mcfg
+        orig_resolve = mcfg.resolve_game_cfg_dir
+        def _fake_game_cfg(cfg=None, registry_reader=None, fallback_candidates=None, **_kw):
+            try:
+                if cfg is not None and getattr(getattr(cfg, "game", None), "install_path", None):
+                    return orig_resolve(cfg, registry_reader=registry_reader, fallback_candidates=fallback_candidates)
+            except Exception:
+                pass
+            # si el test inyecta explícitamente registry/fallback, respetar
+            if registry_reader is not None or fallback_candidates is not None:
+                return orig_resolve(cfg, registry_reader=registry_reader, fallback_candidates=fallback_candidates)
+            raise FileNotFoundError("hermetic: no SteamPath en tests")
+        monkeypatch.setattr(mcfg, "resolve_game_cfg_dir", _fake_game_cfg, raising=False)
+    except Exception:
+        pass
+    # (iii) evitar cargar .nav real en tests no-nav (de_dust2.nav)
+    try:
+        import cs2bot.nav.navmesh as nvm
+        orig_load = nvm.load_navmesh
+        def _fake_load(path, *a, **kw):
+            pp = pathlib.Path(path)
+            if "de_dust2.nav" in str(pp):
+                raise FileNotFoundError(f"hermetic: no navmesh {pp} en tests sin real_env")
+            return orig_load(path, *a, **kw)
+        monkeypatch.setattr(nvm, "load_navmesh", _fake_load, raising=False)
+    except Exception:
+        pass
     yield

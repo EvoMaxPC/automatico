@@ -89,7 +89,10 @@ def test_bbox_components(tmp_path):
     comps = mesh.components()
     assert len(comps) == 1
     assert len(comps[0]) == 25
-    assert mesh.edge_count() == 60  # 5x5 quads: (100 edges dirigidos -40 compartidos)/unique 60
+    assert mesh.edge_count() == 40  # aristas compartidas únicas: interior 5x5 grid tiene 40 compartidas (60 totales incluye borde 20)
+    assert mesh.total_edge_count() == 60
+    assert mesh.directed_edge_count() == 80
+    assert mesh.neighbor_pair_count() == 40
 
 def test_area_at_dentro_fuera_fallback(tmp_path):
     verts, areas = _grid_vertices_areas()
