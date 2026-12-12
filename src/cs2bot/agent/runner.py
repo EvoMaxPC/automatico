@@ -583,29 +583,42 @@ def run_agent_loop(
                         getpos_next_poll = now + (1.0 / poll_hz if poll_hz > 0 else 0.05)
                         r = getpos_reader.read()
                         if r is not None:
+                            # capturar prev para dt
+                            prev_t = getpos_tracker.last.t_first_seen if getpos_tracker.last else None
+                            prev_off = getattr(r, "_offset_start", None)
+                            cur_off = getattr(r, "_offset_end", None)
+                            if cur_off is None:
+                                try:
+                                    cur_off = getpos_reader.last_offset
+                                except Exception:
+                                    cur_off = 0
+                            if prev_off is None:
+                                prev_off = cur_off
                             st = getpos_tracker.update(r, now)
                             gp_x, gp_y, gp_z = st.x, st.y, st.z
                             gp_pitch, gp_yaw = st.pitch, st.yaw
                             gp_valid = st.pos_valid
                             gp_age_s = st.pos_age_s
                             gp_vel = st.vel_speed
-                            # diagnóstico: si es distinta nueva, guardar
-                            if r.line_raw != getattr(getpos_tracker, "_last_diag_line", None):
-                                getpos_tracker._last_diag_line = r.line_raw  # type: ignore
-                                # hora local para getpos.txt
-                                try:
-                                    import datetime as _dt
-                                    hora_local = _dt.datetime.now().strftime("%H:%M:%S")
-                                except Exception:
-                                    hora_local = ""
-                                getpos_diagnostics.append({
-                                    "hora_local": hora_local,
-                                    "line_raw": r.line_raw,
-                                    "x": gp_x, "y": gp_y, "z": gp_z,
-                                    "pitch": gp_pitch, "yaw": gp_yaw,
-                                    "vel_speed": gp_vel, "age_s": gp_age_s,
-                                    "t": now,
-                                })
+                            # diagnóstico: cada lectura nueva (offset dedup, incluso idéntica)
+                            try:
+                                import datetime as _dt
+                                hora_local = _dt.datetime.now().strftime("%H:%M:%S")
+                            except Exception:
+                                hora_local = ""
+                            # dt desde anterior
+                            dt_s = (r.t_first_seen - prev_t) if prev_t is not None else 0.0
+                            getpos_diagnostics.append({
+                                "hora_local": hora_local,
+                                "line_raw": r.line_raw,
+                                "x": gp_x, "y": gp_y, "z": gp_z,
+                                "pitch": gp_pitch, "yaw": gp_yaw,
+                                "vel_speed": gp_vel, "age_s": gp_age_s,
+                                "t": now,
+                                "offset": cur_off,
+                                "dt": dt_s,
+                                "t_first_seen": r.t_first_seen,
+                            })
                         else:
                             # sin lectura nueva, envejecer
                             st = getpos_tracker.update(None, now)
@@ -1309,10 +1322,33 @@ def run_agent_loop(
             gp_path = output_dir / "getpos.txt"
             out_lines = []
             for d in getpos_diagnostics:
-                out_lines.append(f"{d['hora_local']} | {d['line_raw']} -> ({d['x']:.1f},{d['y']:.1f},{d['z']:.1f}) yaw={d['yaw']:.1f} pitch={d['pitch']:.1f}")
+                off = d.get("offset", 0)
+                dt = d.get("dt", 0.0)
+                out_lines.append(f"{d['hora_local']} | off={off} dt={dt:.3f}s | {d['line_raw']} -> ({d['x']:.1f},{d['y']:.1f},{d['z']:.1f}) yaw={d['yaw']:.1f} pitch={d['pitch']:.1f}")
             gp_path.write_text("\n".join(out_lines) + "\n", encoding="utf-8")
+            # métricas resumen getpos
+            try:
+                lineas_nuevas = len(getpos_diagnostics)
+                lecturas_validas = lineas_nuevas  # todas válidas por definición
+                descartadas = getattr(getpos_tracker, "discarded_old", 0) if getpos_tracker else 0
+                # dt promedio entre líneas
+                dts = [d.get("dt", 0) for d in getpos_diagnostics[1:]]
+                dt_prom = sum(dts)/len(dts) if dts else 0.0
+                lines.append(f"lineas_nuevas: {lineas_nuevas}")
+                lines.append(f"lecturas_validas: {lecturas_validas}")
+                lines.append(f"descartadas_por_edad: {descartadas}")
+                lines.append(f"dt_promedio_entre_lineas_s: {dt_prom:.3f}")
+            except Exception:
+                pass
         elif getpos_reader is not None:
             (output_dir / "getpos.txt").write_text("(sin lecturas getpos en este run; verificar bind f6 y sv_cheats 1 y console.log)\n", encoding="utf-8")
+            try:
+                lines.append(f"lineas_nuevas: 0")
+                lines.append(f"lecturas_validas: 0")
+                lines.append(f"descartadas_por_edad: {getattr(getpos_tracker,'discarded_old',0) if getpos_tracker else 0}")
+                lines.append(f"dt_promedio_entre_lineas_s: 0.000")
+            except Exception:
+                pass
     except Exception:
         pass
     lines.append(f"Pausas por ventana: {paused_count} ({paused_time:.1f}s)")
