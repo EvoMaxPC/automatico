@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Probe CLI getpos sin presionar teclas."""
+"""Probe CLI getpos sin presionar teclas (offset)."""
 import argparse
 import time
 from pathlib import Path
@@ -38,13 +38,18 @@ def main():
     interval = 1.0 / poll_hz if poll_hz > 0 else 0.05
     total = 0
     valid = 0
-    last_line = None
+    prev_t = None
+    dts: list[float] = []
     while time.monotonic() < t_end:
         now = time.monotonic()
         r = reader.read()
-        if r is not None and r.line_raw != last_line:
+        if r is not None:
             total += 1
-            last_line = r.line_raw
+            cur_off = getattr(r, "_offset_end", reader.last_offset)
+            dt = (r.t_first_seen - prev_t) if prev_t is not None else 0.0
+            if prev_t is not None:
+                dts.append(dt)
+            prev_t = r.t_first_seen
             st = tracker.update(r, now)
             if st.pos_valid:
                 valid += 1
@@ -55,12 +60,13 @@ def main():
                     delay_str = f" delay={delay:.3f}s"
                 except Exception:
                     pass
-            print(f"[{now:.2f}] {r.line_raw} -> ({r.x:.1f},{r.y:.1f},{r.z:.1f}) yaw={r.yaw:.1f} valid={st.pos_valid} age={st.pos_age_s:.2f}{delay_str}")
+            print(f"[{now:.2f}] {r.line_raw} -> ({r.x:.1f},{r.y:.1f},{r.z:.1f}) yaw={r.yaw:.1f} valid={st.pos_valid} age={st.pos_age_s:.2f} off={cur_off} dt={dt:.3f}s{delay_str}")
         else:
-            # envejecer
             tracker.update(None, now)
         time.sleep(interval)
-    print(f"Resumen: {total} lineas distintas, {valid} validas, invalidas por max_age 2.0s: {tracker.discarded_old}")
+    hz_eff = total / args.seconds if args.seconds > 0 else 0
+    dt_avg = sum(dts)/len(dts) if dts else 0.0
+    print(f"leidas={total} Hz efectivo={hz_eff:.2f} Δt promedio={dt_avg:.3f}s validas={valid} descartadas_por_edad={tracker.discarded_old}")
     print("getpos-probe no presiono teclas.")
 
 if __name__ == "__main__":

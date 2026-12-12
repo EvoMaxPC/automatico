@@ -3470,21 +3470,28 @@ def getpos_probe(
     poll_hz = float(getattr(cfg.getpos, "poll_hz", 20.0))
     interval = 1.0 / poll_hz if poll_hz > 0 else 0.05
     total = 0
-    last_line = None
-    typer.echo("t line -> (x,y,z) yaw valid age")
+    prev_t = None
+    dts: list[float] = []
+    typer.echo("t line -> (x,y,z) yaw valid age off dt")
     while _t.monotonic() < t_end:
         now = _t.monotonic()
         r = reader.read()
-        if r is not None and r.line_raw != last_line:
+        if r is not None:
             total += 1
-            last_line = r.line_raw
+            cur_off = getattr(r, "_offset_end", reader.last_offset)
+            dt = (r.t_first_seen - prev_t) if prev_t is not None else 0.0
+            if prev_t is not None:
+                dts.append(dt)
+            prev_t = r.t_first_seen
             st = tracker.update(r, now)
             dstr = f" delay={now - r.t_first_seen:.3f}s" if delay else ""
-            typer.echo(f"{now:.2f} {r.line_raw} -> ({r.x:.1f},{r.y:.1f},{r.z:.1f}) yaw={r.yaw:.1f} valid={st.pos_valid} age={st.pos_age_s:.2f}{dstr}")
+            typer.echo(f"{now:.2f} {r.line_raw} -> ({r.x:.1f},{r.y:.1f},{r.z:.1f}) yaw={r.yaw:.1f} valid={st.pos_valid} age={st.pos_age_s:.2f} off={cur_off} dt={dt:.3f}s{dstr}")
         else:
             tracker.update(None, now)
         _t.sleep(interval)
-    typer.echo(f"Resumen: {total} distintas, descartadas por edad {tracker.discarded_old} (no presiono teclas)")
+    hz_eff = total / seconds if seconds > 0 else 0
+    dt_avg = sum(dts)/len(dts) if dts else 0.0
+    typer.echo(f"leidas={total} Hz efectivo={hz_eff:.2f} dt promedio={dt_avg:.3f}s descartadas por edad {tracker.discarded_old} (no presiono teclas)")
 
 def main() -> None:
     """Punto de entrada de la CLI."""
