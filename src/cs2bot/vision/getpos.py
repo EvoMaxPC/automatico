@@ -84,7 +84,7 @@ def resolve_getpos_log_path(config_log_path: str | None = None) -> Path:
 
 
 def _read_file_shared_windows(path: Path, max_bytes: int = 8192) -> bytes | None:
-    """Lee cola con sharing en Windows via ctypes. Retorna bytes o None si falla."""
+    """Lee cola con sharing en Windows via ctypes. Retorna bytes o None si falla (legacy, para compat)."""
     try:
         import ctypes
         from ctypes import wintypes
@@ -144,45 +144,107 @@ def _read_file_shared_windows(path: Path, max_bytes: int = 8192) -> bytes | None
         return None
 
 
+def _read_range_shared_windows(path: Path, offset: int, size: int) -> bytes | None:
+    """Lee rango [offset, size) con sharing en Windows. Retorna None si falla."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        GENERIC_READ = 0x80000000
+        FILE_SHARE_READ = 0x00000001
+        FILE_SHARE_WRITE = 0x00000002
+        FILE_SHARE_DELETE = 0x00000004
+        OPEN_EXISTING = 3
+        FILE_ATTRIBUTE_NORMAL = 0x80
+        INVALID_HANDLE_VALUE = ctypes.c_void_p(-1).value
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        CreateFileW = kernel32.CreateFileW
+        CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+        CreateFileW.restype = wintypes.HANDLE
+        SetFilePointerEx = kernel32.SetFilePointerEx
+        SetFilePointerEx.argtypes = [wintypes.HANDLE, wintypes.LARGE_INTEGER, ctypes.POINTER(wintypes.LARGE_INTEGER), wintypes.DWORD]
+        SetFilePointerEx.restype = wintypes.BOOL
+        ReadFile = kernel32.ReadFile
+        ReadFile.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD), wintypes.LPVOID]
+        ReadFile.restype = wintypes.BOOL
+        CloseHandle = kernel32.CloseHandle
+        CloseHandle.argtypes = [wintypes.HANDLE]
+        CloseHandle.restype = wintypes.BOOL
+        handle = CreateFileW(str(path), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, None, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, None)
+        if handle == INVALID_HANDLE_VALUE or handle is None or handle == 0:
+            return None
+        try:
+            to_read = size - offset
+            if to_read <= 0:
+                return b""
+            li_off = wintypes.LARGE_INTEGER(offset)
+            if not SetFilePointerEx(handle, li_off, None, 0):
+                return None
+            buf = ctypes.create_string_buffer(to_read)
+            read = wintypes.DWORD(0)
+            if not ReadFile(handle, buf, to_read, ctypes.byref(read), None):
+                return None
+            return buf.raw[: read.value]
+        finally:
+            CloseHandle(handle)
+    except Exception:
+        return None
+
+
 class GetposReader:
-    """Lee console.log y extrae última línea getpos."""
+    """Lee console.log por offset, dedup por offset no por contenido."""
 
     def __init__(self, log_path: Path | str | None = None, clock: Callable[[], float] | None = None):
         self.log_path = Path(log_path) if log_path else None
         self.clock = clock or time.monotonic
-        self._last_line: str | None = None
+        # offset-based dedup: registrar tamaño actual al iniciar
+        self.last_offset: int = 0
+        self._last_line: str | None = None  # compat, no usado para dedup
         self._last_reading: GetposReading | None = None
+        if self.log_path is not None:
+            try:
+                import os
+                if self.log_path.exists():
+                    self.last_offset = os.stat(self.log_path).st_size
+                else:
+                    self.last_offset = 0
+            except Exception:
+                self.last_offset = 0
 
     def read(self) -> GetposReading | None:
-        """Lee última línea válida. Si idéntica a anterior, mantiene t_first_seen."""
+        """Lee SOLO [last_offset, tamaño actual). Devuelve None si no hay bytes nuevos o solo inválidas."""
         if self.log_path is None:
             return None
         if not self.log_path.exists():
             return None
         try:
+            import os, sys
+            try:
+                cur_size = os.stat(self.log_path).st_size
+            except Exception:
+                return None
+            # archivo se achicó (rotación)
+            if cur_size < self.last_offset:
+                self.last_offset = 0
+            if cur_size == self.last_offset:
+                return None
+            # leer rango
             data: bytes | None = None
-            # En Windows intentar sharing, en tests/logs de tmp_path usar open normal
-            import sys
             if sys.platform == "win32":
-                data = _read_file_shared_windows(self.log_path, 8192)
+                data = _read_range_shared_windows(self.log_path, self.last_offset, cur_size)
             if data is None:
-                # fallback
                 try:
                     with open(self.log_path, "rb") as f:
-                        try:
-                            f.seek(0, 2)
-                            sz = f.tell()
-                            off = max(0, sz - 8192)
-                            f.seek(off)
-                            data = f.read()
-                        except Exception:
-                            data = f.read()[-8192:]
+                        f.seek(self.last_offset)
+                        data = f.read(cur_size - self.last_offset)
                 except Exception:
                     return None
             if not data:
+                # avanzar offset igualmente si era vacío? cur_size ya avanza
+                self.last_offset = cur_size
                 return None
+            # decodificar y buscar última válida en el rango nuevo
             text = data.decode("utf-8", errors="replace")
-            # buscar última línea que matchee
             lines = text.splitlines()
             best: GetposReading | None = None
             best_raw: str | None = None
@@ -192,20 +254,23 @@ class GetposReader:
                     best = pr
                     best_raw = line.strip()
                     break
+            # avanzar offset siempre, aunque no haya válida
+            prev_offset = self.last_offset
+            self.last_offset = cur_size
             if best is None:
                 return None
             now = float(self.clock())
-            if self._last_line is not None and best_raw == self._last_line and self._last_reading is not None:
-                # misma línea, mantener t_first_seen
-                best.t_first_seen = self._last_reading.t_first_seen
-                best.t_monotonic = best.t_first_seen
-                # actualizar last? no cambiar t_first_seen
-                return best
-            # nueva línea
             best.t_first_seen = now
             best.t_monotonic = now
+            # guardar para compat / offset tracking
             self._last_line = best_raw
             self._last_reading = best
+            # exponer offset/delta auxiliares si caller quiere
+            try:
+                best._offset_start = prev_offset  # type: ignore
+                best._offset_end = cur_size  # type: ignore
+            except Exception:
+                pass
             return best
         except Exception:
             return None
@@ -262,11 +327,12 @@ class GetposTracker:
             self.state.pos_age_s = age
             self.discarded_old += 1
             return self.state
-        # distinta?
-        is_new = self.last is None or reading.line_raw != self.last.line_raw
+        # Cada lectura con offset distinto es nueva, aunque contenido idéntico (offset dedup)
+        # is_new por t_first_seen diferente
+        is_new = self.last is None or reading.t_first_seen != self.last.t_first_seen
         if is_new:
             self.distinct_readings += 1
-            # velocidad
+            # velocidad incluso si posiciones iguales -> 0
             if self.last is not None and reading.t_first_seen != self.last.t_first_seen:
                 dt = reading.t_first_seen - self.last.t_first_seen
                 if dt > 0.05:
@@ -278,7 +344,6 @@ class GetposTracker:
                     vz = dz / dt
                     speed = (vx**2 + vy**2 + vz**2) ** 0.5
                     if speed > self.max_speed:
-                        # clamp
                         factor = self.max_speed / speed if speed != 0 else 0
                         vx *= factor
                         vy *= factor
@@ -288,6 +353,9 @@ class GetposTracker:
                     self.state.vel_y = vy
                     self.state.vel_z = vz
                     self.state.vel_speed = speed
+                else:
+                    # dt pequeño: no recalcular, pero si es primera vel ya 0
+                    pass
             # actualizar estado
             self.state.x = reading.x
             self.state.y = reading.y
@@ -300,7 +368,7 @@ class GetposTracker:
             self.state.t_first_seen = reading.t_first_seen
             self.last = reading
         else:
-            # duplicada, no recalcular
+            # mismo t_first_seen (no debería pasar con offset)
             self.state.pos_age_s = age
             if age > self.max_age_s:
                 self.state.pos_valid = False
