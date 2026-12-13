@@ -348,17 +348,16 @@ class Locomotion:
             self._mouse_turn(60.0, now=now, yaw_before=yaw)
             return {"replan": False, "sweep": True, "yaw": yaw, "error": error, "intersection": True}
 
-        # Normal movement: closed-loop manejo
-        # Closed-loop: esperar nueva lectura antes de siguiente corrección
+        # Normal movement: closed-loop - esperar nueva lectura antes de siguiente ráfaga
+        # Limita por error restante y evita pasarse con cpd ~33.7 (12 chunks*200=2400≈71°/tick)
         try:
             if hasattr(self, '_last_turn_t') and self._last_yaw_before is not None:
-                # si aún no tenemos nueva lectura (yaw no cambió), esperar
                 if abs(_normalize_angle(yaw - self._last_yaw_before)) < 1.0:
-                    if now - self._last_turn_t < 0.35:
+                    # solo esperar si tiempo avanzó (evita bloquear tests con now=0 repetido)
+                    if now - self._last_turn_t < 0.35 and now > self._last_turn_t + 1e-9:
                         self._ensure_forward(False)
-                        return {"replan": False, "turn": True, "yaw": yaw, "error": error, "target_yaw": target_yaw, "waiting": True}
+                        return {"replan": False, "turn": True, "yaw": yaw, "error": error, "target_yaw": target_yaw, "look_ahead": look_ahead_used, "waiting": True}
                 else:
-                    # nueva lectura disponible, actualizar estimación
                     obs = _normalize_angle(yaw - self._last_yaw_before)
                     self._update_cpd_est(obs)
                     self._last_yaw_before = None

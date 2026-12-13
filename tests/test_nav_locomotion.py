@@ -147,12 +147,14 @@ def test_look_ahead_solo_error_menor_5():
     assert resb.get('look_ahead') == False
 
 def test_nodo_3_vecinos_barrido():
-    # mesh 5x5 centro tiene 4 vecinos
+    # mesh 5x5 centro tiene 4 vecinos; barrido 0,+60,-60 dividido en chunks max 200
+    # cuenta: cpd ~33.7, 60°=>~2022 counts=>11 chunks, -120°=>~4044=>12 chunks (limit), 60°=>11 => total 34
+    # cada |dx|≤200, suma por tramo = counts esperados ±1
+    from cs2bot.nav.locomotion import _get_counts_per_deg
     mesh = make_synthetic_grid(5,5,100.0,0.0)
     ctrl, backend = _make_controller()
     loco = Locomotion(ctrl, FakeConfig(), mesh=mesh)
-    # pos a 50u de centro 250,250 (dist <100) y nodo centro >=3 vecinos
-    pos = (200,250,0,0)  # mirando este, target centro 250,250
+    pos = (200,250,0,0)  # 50u de centro 250,250 (<100) y nodo centro ≥3 vecinos
     path = [(250,250,0),(350,250,0)]
     backend.events.clear()
     loco._pauses.clear()
@@ -160,16 +162,41 @@ def test_nodo_3_vecinos_barrido():
     res = loco.step(pos, path, now=0)
     assert res.get('sweep') == True
     assert res.get('intersection') == True
-    # debe haber soltado W
     assert any(e[0]=='key_up' for e in backend.events)
     moves = [e for e in backend.events if e[0]=='mouse_move']
-    assert len(moves) >= 3
-    # pausas: 0.2 +0.3 +0.3 +0.3 = 1.1
+    # cálculo esperado
+    cpd = _get_counts_per_deg(FakeConfig())
+    exp_counts_0 = int(round(60 * cpd))      # ~2022
+    exp_counts_1 = int(round(-120 * cpd))    # ~-4044
+    exp_counts_2 = int(round(60 * cpd))      # ~2022
+    # chunks por tramo con tope 200 y límite 12 por ráfaga
+    def chunks_for(counts):
+        return min(12, (abs(counts) + 199)//200) if counts !=0 else 0
+    exp_chunks_0 = chunks_for(exp_counts_0)  # 11
+    exp_chunks_1 = chunks_for(exp_counts_1)  # 12 (truncado, queda resto para próximo tick)
+    exp_chunks_2 = chunks_for(exp_counts_2)  # 11
+    exp_total = exp_chunks_0 + exp_chunks_1 + exp_chunks_2  # 34
+    # 34 movimientos: 11 para 0→+60, 12 para +60→-60 (limitado), 11 para -60→0
+    assert len(moves) == exp_total, f"esperado {exp_total} moves (11+12+11), got {len(moves)} {moves}"
+    for e in moves:
+        # cada movimiento es ('mouse_move','dx,dy') con dx string
+        dx_str = e[1].split(',')[0]
+        dx = int(dx_str)
+        assert abs(dx) <= 200, f"chunk |dx|{dx} >200"
+    # suma por tramo = counts esperados ±1 (tolerancia redondeo)
+    # moves[0:11] debe sumar exp_counts_0, [11:23] exp truncado a 12*200=2400, [23:34] exp_counts_2
+    sum0 = sum(int(m[1].split(',')[0]) for m in moves[:exp_chunks_0])
+    sum1 = sum(int(m[1].split(',')[0]) for m in moves[exp_chunks_0:exp_chunks_0+exp_chunks_1])
+    sum2 = sum(int(m[1].split(',')[0]) for m in moves[exp_chunks_0+exp_chunks_1:])
+    # primer tramo 60° => 2022 ±1
+    assert abs(sum0 - exp_counts_0) <= 1, f"tramo0 sum {sum0} != {exp_counts_0}"
+    # segundo tramo -120° truncado a 12*200=2400 por límite ráfaga (queda resto para próximo tick)
+    exp_trunc_1 = -2400 if exp_counts_1 <0 else 2400
+    assert abs(sum1 - exp_trunc_1) <= 1, f"tramo1 sum {sum1} != {exp_trunc_1} (truncado 12*200)"
+    assert abs(sum2 - exp_counts_2) <= 1, f"tramo2 sum {sum2} != {exp_counts_2}"
     assert len(loco._pauses) >= 4
     assert loco._pauses[0] == pytest.approx(0.2, abs=0.01)
     assert loco._pauses[1] == pytest.approx(0.3, abs=0.01)
-    # no debe estar caminando durante barrido
-    # después de barrido, forward debe ser False
     assert loco._forward_held == False
 
 def test_sin_path_recovery():
