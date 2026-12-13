@@ -184,3 +184,47 @@ def test_isolated_small_component():
         max_stopped = _max_stopped_with_goal(world, 3.0, 40.0)
         # For isolated, we allow immobile but not too long; spec says <=2s immobile
         assert max_stopped < 3.0, f"isolated stall {max_stopped} factor {factor}"
+
+# P5: tras cruzar <10° no vuelve >15° sin oscilación y 180° ≤2.5s para factores 0.5/1.0/2.0
+@pytest.mark.parametrize("factor", FACTORS)
+def test_no_oscillation_after_cross(factor):
+    """Girar en ráfaga 12*200 puede pasarse con cpd~33.7; espera nueva lectura y limita por error restante.
+    Tras cruzar |err|<10°, no debe volver >15° (sin oscilación) en 2s."""
+    res = run_scenario("corridor", factor=factor, seed=0, seconds=60.0, config=FakeCfg())
+    world = res["world"]
+    hist = world.heading_err_history
+    # encontrar primer cruce <10
+    first_cross_idx = None
+    for idx, (t, err) in enumerate(hist):
+        if abs(err) < 10:
+            first_cross_idx = idx
+            first_t = t
+            break
+    assert first_cross_idx is not None, f"nunca cruzó <10 factor {factor} hist {hist[:5]}"
+    # verificar que en los próximos 2s no vuelve >15 en dirección opuesta (oscilación)
+    for t2, err2 in hist[first_cross_idx+1:]:
+        if t2 - first_t > 2.0:
+            break
+        assert abs(err2) <= 15.0, f"oscilación {err2:.1f}° >15° tras cruce <10° en t={t2:.2f} factor {factor} hist {hist[first_cross_idx:first_cross_idx+5]}"
+
+@pytest.mark.parametrize("factor", FACTORS)
+def test_turn_180_no_oscillation(factor):
+    """180° en ≤2.5s sin oscilación >15° después de converger."""
+    res = run_scenario("corridor", factor=factor, seed=0, seconds=60.0, config=FakeCfg())
+    world = res["world"]
+    t_conv = _time_to_heading_err_lt10(world, 150.0)
+    assert t_conv <= 2.5, f"turn 180 {t_conv:.1f}s >2.5s factor {factor}"
+    # después de converger, no oscilar >15° en 1s
+    hist = world.heading_err_history
+    conv_t = None
+    for t, err in hist:
+        if abs(err) < 10:
+            conv_t = t
+            break
+    if conv_t is not None:
+        for t2, err2 in hist:
+            if t2 <= conv_t:
+                continue
+            if t2 - conv_t > 1.0:
+                break
+            assert abs(err2) < 15.0, f"post-convergencia oscilación {err2:.1f}° >15° factor {factor} t={t2:.2f}"
