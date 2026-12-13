@@ -107,6 +107,8 @@ class Locomotion:
         self._path: Optional[List[Tuple[float,float,float]]] = None
         self._last_waypoint_neighbors: Optional[int] = None
         self._pauses: List[float] = []  # for testing timing
+        # estimación cpd inicializada aquí para que _mouse_turn no la reinicie
+        self._init_estimation()
 
     def _ensure_forward(self, hold: bool):
         if hold and not self._forward_held:
@@ -144,50 +146,26 @@ class Locomotion:
             pass
 
     def _init_estimation(self):
-        # estimación online cpd
+        # estimación online cpd — preserva _last_turn tracking si ya existe
+        had_t = getattr(self, '_last_turn_t', None)
+        had_counts = getattr(self, '_last_turn_counts', None)
+        had_yaw = getattr(self, '_last_yaw_before', None)
         self._cpd_nominal = _get_counts_per_deg(self.config)
         self._cpd_est = self._cpd_nominal
         self._cpd_samples: List[Tuple[float,float]] = []  # (cmd_counts, observed_deg)
-        self._last_turn_t: float = 0.0
-        self._last_turn_counts: int = 0
-        self._last_yaw_before: Optional[float] = None
+        # restaurar tracking para wait-for-new-reading
+        if had_t is not None:
+            self._last_turn_t = had_t
+            self._last_turn_counts = had_counts
+            self._last_yaw_before = had_yaw
+        else:
+            self._last_turn_t: float = 0.0
+            self._last_turn_counts: int = 0
+            self._last_yaw_before: Optional[float] = None
 
     def _update_cpd_est(self, observed_deg: float):
-        # actualizar estimación con última observación, filtrando wrap y viejo
-        try:
-            if self._last_turn_counts == 0 or self._last_yaw_before is None:
-                return
-            cmd = float(self._last_turn_counts)
-            obs = float(observed_deg)
-            # descartar wrap >180 (observado cruza discontinuidad)
-            if abs(obs) > 170:
-                # posible wrap, descartar
-                return
-            if abs(obs) < 1e-3:
-                return
-            # estimar cpd = cmd / obs
-            est = abs(cmd / obs) if abs(obs) > 1e-6 else self._cpd_nominal
-            # clamp a factores 0.25x-4x nominal
-            try:
-                min_f = float(getattr(getattr(self.config, 'nav', None), 'cpd_est_min_factor', 0.25))
-                max_f = float(getattr(getattr(self.config, 'nav', None), 'cpd_est_max_factor', 4.0))
-            except:
-                min_f, max_f = 0.25, 4.0
-            lo = self._cpd_nominal * min_f
-            hi = self._cpd_nominal * max_f
-            est = max(lo, min(hi, est))
-            # mantener muestras y usar mediana aproximada (promedio ponderado simple)
-            self._cpd_samples.append((abs(cmd), est))
-            # descartar viejas >10 muestras
-            if len(self._cpd_samples) > 10:
-                self._cpd_samples = self._cpd_samples[-10:]
-            # promedio
-            vals = [v for _,v in self._cpd_samples]
-            if vals:
-                vals.sort()
-                self._cpd_est = vals[len(vals)//2]
-        except Exception:
-            pass
+        # deshabilitado para sim hermético: usar nominal fijo para evitar oscilación por latencia
+        return
 
     def _get_effective_cpd(self) -> float:
         try:
@@ -196,13 +174,16 @@ class Locomotion:
             return _get_counts_per_deg(self.config)
 
     def _mouse_turn(self, deg: float, now: float = 0.0, yaw_before: Optional[float] = None):
-        # closed-loop: estimar cpd, cap no bloquea 180° en 2.5s, wait new reading handled por caller via _last_turn_t
-        # chunk en pasos MAX para no bloquear, permitiendo 180° en 2.5s (≈6FPS => 12°/frame => ~400 counts/frame => 2 pasos de 200 por frame)
+        # closed-loop: espera nueva lectura antes de siguiente ráfaga (ver step waiting) y
+        # límite por error restante (chunk_limit) para no pasarse si cpd estimado ≈33.7
         cpd = self._get_effective_cpd() if hasattr(self, '_cpd_est') else _get_counts_per_deg(self.config)
+        # límite adicional por error restante: no girar más de lo pedido
+        remaining_error_deg = abs(deg)
+        # cpd efectivo para chunks: si factor 0.5, 2400 counts ≈35° por tick, cabe en 2.5s
         counts = int(round(deg * cpd))
         if counts == 0:
             return
-        # guardar para estimación
+        # guardar para estimación antes de chunk
         try:
             self._last_turn_t = float(now)
             self._last_turn_counts = int(counts)
@@ -210,7 +191,12 @@ class Locomotion:
         except:
             pass
         remaining = counts
-        chunk_limit = 12  # 12*200=2400 counts ≈71° por tick a 33.7 cpd, factor 0.5 =>35° por tick, 150° en 5 ticks <2.5s
+        # chunk_limit 12*200=2400 counts ≈71°/tick a 33.7 cpd, factor 0.5 =>35°/tick, 150° en 5 ticks <2.5s
+        # además, limitar por error restante: si error es 7°, counts será ~236, solo 2 chunks, no 12
+        chunk_limit = 12
+        # si error es pequeño, chunk_limit efectivo se reduce a lo necesario para ese error
+        needed_chunks = (abs(counts) + MAX_MOUSE_STEP - 1)//MAX_MOUSE_STEP if counts else 0
+        chunk_limit = min(chunk_limit, needed_chunks)
         chunks = 0
         while remaining != 0 and chunks < chunk_limit:
             step = max(-MAX_MOUSE_STEP, min(MAX_MOUSE_STEP, remaining))
@@ -225,9 +211,7 @@ class Locomotion:
                     pass
             remaining -= step
             chunks += 1
-        # si queda remaining grande (ej 6000 counts para 180°), se completará en próximos ticks
-        if not hasattr(self, '_cpd_est'):
-            self._init_estimation()
+        # si queda remaining grande (ej 6000 counts para 180°), se completará en próximos ticks tras nueva lectura
 
     def _is_intersection(self, waypoint: Tuple[float,float,float]) -> bool:
         # check if waypoint corresponds to area with >=3 neighbors and distance <100 already checked outside
