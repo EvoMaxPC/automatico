@@ -188,8 +188,9 @@ def render_launch_options(config: AppConfig, windowed: bool = True) -> str:
 
     El juego debe ocupar todo el monitor porque la captura toma el monitor
     completo; por eso no se sugiere -w/-h.
+    Con -condebug se genera console.log para getpos.
     """
-    parts = ["-insecure", "-novid", "-console"]
+    parts = ["-insecure", "-novid", "-console", "-condebug"]
     if windowed:
         parts.extend(["-windowed", "-noborder"])
     return " ".join(parts)

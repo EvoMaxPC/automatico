@@ -523,7 +523,7 @@ y preparar un dataset YOLO para entrenar un detector en el Paso 6B (este paso
    con preset `dm` (Deathmatch es ideal para recolectar muchas apariciones): el juego debe ocupar todo el monitor porque la captura toma el monitor completo.
    ```bash
    python -m cs2bot.main match-cfg --preset dm --map de_dust2 --bots 8
-   # copiá ambos .cfg a game/csgo/cfg/, launch -insecure -novid -console -windowed -noborder
+   # con --deploy copia a game/csgo/cfg/ (única escritura permitida), sin --deploy copiá a mano; launch -insecure -novid -console -condebug -windowed -noborder
    # en consola: exec cs2bot_pre; map de_dust2; exec cs2bot_match
    ```
 

@@ -124,7 +124,7 @@ Usage: main.py dataset-stats [OPTIONS]
 
 ## 6) No verificado en sandbox
 
-- Captura pantalla completa/monitor: `launch options` `-insecure -novid -console -windowed -noborder` sin `-w/-h` correcto — no verificado en sandbox Linux (no hay CS2 instalado, no hay `steamapps` real).
+- Captura pantalla completa/monitor: `launch options` `-insecure -novid -console -condebug -windowed -noborder` sin `-w/-h` correcto — no verificado en sandbox Linux (no hay CS2 instalado, no hay `steamapps` real).
 - GSI real y `detector-train` con pesos `yolov8n.pt` (descarga Internet) no ejecutados — se mockeó en tests.
 - Ventana GUI `run_label_gui` con `waitKeyEx` sobre Windows con CS2 no testeable headless — se verificó vía `test_label_nav.py` 7 passed con mocks.
 
