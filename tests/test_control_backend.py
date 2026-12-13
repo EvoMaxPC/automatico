@@ -161,14 +161,17 @@ def test_windows_backend_real_no_send() -> None:
     assert ctypes.sizeof(INPUT) in (28, 40)
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Solo Windows real")
 def test_windows_backend_real_skipif_no_send() -> None:
-    """Solo en Windows real: instanciar backend real y verificar cbSize sin enviar."""
+    """Hermético: verificar cbSize sin enviar (injected fake user32 para no depender de Windows)."""
     import ctypes
 
     from cs2bot.control.backend import INPUT, WindowsInputBackend
 
-    backend = WindowsInputBackend()
+    class FakeUser32:
+        def SendInput(self, n, p, cbSize):
+            return n
+
+    backend = WindowsInputBackend(user32=FakeUser32())
     assert backend is not None
     # Verificar tamaño
     is_64 = ctypes.sizeof(ctypes.c_void_p) == 8
@@ -176,14 +179,13 @@ def test_windows_backend_real_skipif_no_send() -> None:
     assert ctypes.sizeof(INPUT) == expected
 
 
-@pytest.mark.skipif(sys.platform != "win32", reason="Solo Windows real")
 def test_emergency_and_controller_default_windows() -> None:
-    """Solo Windows: construir EmergencyStop y Controller con funciones por defecto."""
+    """Hermético: EmergencyStop y Controller con funciones por defecto (sin ventana real)."""
     from cs2bot.control.controller import Controller
     from cs2bot.control.emergency import EmergencyStop
 
     # EmergencyStop con función por defecto (no debe lanzar al construir)
-    es = EmergencyStop("f10")
+    es = EmergencyStop("f10", is_pressed=lambda: False)
     assert es.key_name == "f10"
     # Controller con backend falso pero emergency real
     from cs2bot.control.backend import FakeBackend

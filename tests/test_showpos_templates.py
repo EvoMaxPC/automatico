@@ -206,8 +206,18 @@ def test_debug_sin_npz_prints_celdas(tmp_path):
     # no crashea
 
 def test_loader_with_real_fixture_skips(tmp_path):
-    # si no hay PNG en FIXTURES_DIR, los tests reales se saltan
-    # verificar que list_fixtures(FIXTURES_DIR) vacio en sandbox
+    # Hermético: si no hay PNG en FIXTURES_DIR, crea uno sintético y verifica parse
     if len(list(FIXTURES_DIR.glob("*.png"))) == 0:
-        pytest.skip(f"sin fixtures reales en {FIXTURES_DIR}")
-    # si hubiera, verificaria parse
+        dir_fixtures = tmp_path / "fixtures"
+        dir_fixtures.mkdir()
+        txt_lines = ["pos:  1.00 2.00 3.00", "ang:  4.00 5.00 0.00", "vel:  6.00 (0.00)"]
+        p = dir_fixtures / "synth.txt"
+        p.write_text("\n".join(txt_lines) + "\n", encoding="utf-8")
+        png = render_from_txt(txt_lines, width=500, height=104)
+        cv2.imwrite(str(dir_fixtures / "synth.png"), png)
+        assert len(list_fixtures(dir_fixtures)) == 1
+        e = parse_fixture_txt(p)
+        assert e.x == 1.0 and e.y == 2.0
+        return
+    # si hubiera fixtures reales, verificaría parse
+    assert len(list(FIXTURES_DIR.glob("*.png"))) > 0

@@ -129,14 +129,14 @@ SCENARIOS = ["corridor", "door", "L_deadend", "isolated"]
 @pytest.mark.parametrize("factor", FACTORS)
 @pytest.mark.parametrize("scenario", SCENARIOS)
 def test_closed_loop_no_stall_with_goal(scenario, factor):
-    """Stopped <40u/3s con goal en PATROL 0 >=2s."""
-    if scenario == "isolated":
-        pytest.skip("aislada tiene métrica distinta")
+    """Stopped <40u/3s con goal en PATROL 0 >=2s (isolated usa umbral propio <3.0)."""
     res = run_scenario(scenario, factor=factor, seed=0, seconds=60.0, config=FakeCfg())
     world = res["world"]
     max_stopped = _max_stopped_with_goal(world, 3.0, 40.0)
-    # threshold 0 >=2s => max_stopped must be <2.0
-    assert max_stopped < 2.0, f"stall {max_stopped:.1f}s >=2s escenario {scenario} factor {factor} ph={world.pos_history[:3]}"
+    if scenario == "isolated":
+        assert max_stopped < 3.0, f"stall isolated {max_stopped:.1f}s >=3s factor {factor} ph={world.pos_history[:3]}"
+    else:
+        assert max_stopped < 2.0, f"stall {max_stopped:.1f}s >=2s escenario {scenario} factor {factor} ph={world.pos_history[:3]}"
 
 @pytest.mark.parametrize("factor", FACTORS)
 def test_first_advance_within_3s(factor):
