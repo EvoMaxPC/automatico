@@ -165,7 +165,82 @@ class Locomotion:
             self._last_yaw_before: Optional[float] = None
 
     def _update_cpd_est(self, observed_deg: float):
-        # deshabilitado para sim hermético: usar nominal fijo para evitar oscilación por latencia
+        # Estimador online firmado: compara signo de counts mandados vs yaw observado.
+        # Si signos opuestos 2 veces seguidas => flip signo cpd + nav_event turn_sign_flip.
+        try:
+            cmd = float(getattr(self, '_last_turn_counts', 0) or 0)
+            if cmd == 0 or observed_deg == 0:
+                return
+            # signo cmd vs observed: cmd<0 debe producir observed>0 (subir yaw), cmd>0 => observed<0
+            # Es decir signo(cmd) == -signo(observed) es correcto.
+            # Si signo(cmd) == signo(observed) => signo invertido.
+            sign_match_inverted = (cmd * observed_deg) > 0
+            if not hasattr(self, '_sign_flip_streak'):
+                self._sign_flip_streak = 0
+                self._sign_flip_count = 0
+            if sign_match_inverted:
+                self._sign_flip_streak += 1
+            else:
+                self._sign_flip_streak = 0
+            if self._sign_flip_streak >= 2:
+                # flip signo efectivo: cambiar signo de _cpd_est
+                try:
+                    self._cpd_est = -float(self._cpd_est)
+                except: pass
+                self._sign_flip_streak = 0
+                self._sign_flip_count = getattr(self, '_sign_flip_count', 0) + 1
+                # nav_event para diagnóstico
+                if not hasattr(self, '_nav_events'):
+                    self._nav_events = []
+                self._nav_events.append('turn_sign_flip')
+                # reset samples
+                self._cpd_samples = []
+                return
+            # actualización magnitud por cpd si signo correcto
+            if abs(observed_deg) > 1.0:
+                meas_cpd = abs(cmd / observed_deg) if observed_deg else 0
+                if 5 < meas_cpd < 100:
+                    self._cpd_samples.append((abs(cmd), abs(observed_deg)))
+                    if len(self._cpd_samples) > 8:
+                        self._cpd_samples = self._cpd_samples[-8:]
+                    # mediana robusta
+                    cpds = [c/d for c,d in self._cpd_samples if d>0]
+                    if cpds:
+                        cpds.sort()
+                        med = cpds[len(cpds)//2]
+                        self._cpd_est = 0.8*float(self._cpd_est) + 0.2*med if self._cpd_est else med
+                        # mantener signo positivo si no hubo flip
+                        if self._cpd_est < 0:
+                            self._cpd_est = abs(self._cpd_est)
+                # turn_no_converge: tras 3 intentos |err| no baja 20%
+                if not hasattr(self, '_turn_no_converge_streak'):
+                    self._turn_no_converge_streak = 0
+                    self._turn_no_converge_last_err = None
+                    self._turn_burst_count = 0
+                self._turn_burst_count += 1
+                if self._turn_burst_count >= 3:
+                    # si err no mejoró 20%, disparar recovery
+                    try:
+                        last = float(getattr(self, '_turn_no_converge_last_err', 0) or 0)
+                        cur = abs(float(observed_deg) + float(getattr(self,'_last_turn_counts',0))/float(self._cpd_est if self._cpd_est else 36.4)) if False else abs(float(observed_deg))
+                        # usar error actual vs último: simplificado guardar histórico
+                        if not hasattr(self, '_err_history'):
+                            self._err_history = []
+                        self._err_history.append(abs(float(observed_deg)))
+                        if len(self._err_history) > 3:
+                            self._err_history = self._err_history[-3:]
+                        if len(self._err_history) == 3:
+                            first = self._err_history[0]
+                            last_e = self._err_history[-1]
+                            if first > 5 and last_e > first*0.8:  # no bajó 20%
+                                if not hasattr(self, '_nav_events'):
+                                    self._nav_events = []
+                                self._nav_events.append('turn_no_converge')
+                                self._err_history = []
+                                self._turn_burst_count = 0
+                    except: pass
+        except Exception:
+            pass
         return
 
     def _get_effective_cpd(self) -> float:

@@ -1,13 +1,11 @@
 # -*- coding: utf-8 -*-
 """Sim world determinístico para tests de navegación closed-loop.
-Implementa navmesh sintético con pasillo, puerta estrecha 64u, L y callejón sin salida + componente aislada 3 áreas.
-Mueve player con W 230u/s limitado a navmesh, integración yaw via counts_per_deg con factor 0.5/1.0/2.0.
+FÍSICA REAL (evidencia runs/agent/20261213_225318):
+  yaw_next = yaw - dx / cpd_real  donde cpd_real = 36.4 * factor  (2400 counts =>66° =>36.4 cpd)
+  dx+ baja yaw, dx- sube yaw.  factor 0.5/1.0/2.0 modela sensibilidad.
 Cadencia frame 0.17s, getpos línea nueva 0.30s, latencia 0.3s, lecturas repetidas si inmóvil.
-Este simulador EJERCITA el código real bajo prueba (Locomotion + Policy + Router):
-- usa Locomotion.step para decidir giros y W
-- usa Policy.select_goal para elegir destino (sin heurística manual)
-- respeta latencia getpos y factor cpd
-Por eso falla contra código viejo (clamp 200, sin anti-vaivén) y pasa contra HEAD.
+Este simulador EJERCITA el código real bajo prueba (Locomotion + Policy + Router) y
+discrimina código con bug de signo (P2/P5 requiere RED vs 3dac27d).
 """
 import math
 import random
@@ -158,16 +156,19 @@ class FakeGetposTracker:
             return None
         return dict(best)
 
+# Física real del juego para simulador: yaw -= dx / (36.4 * factor)
+CPD_REAL = 36.4  # counts por grado reales (evidencia a-c), no 33.7 nominal
+
 # ---- fake controller with factor ----
 class FactorController:
-    """Wraps FakeBackend+Controller but integrates yaw with factor."""
+    """Wraps FakeBackend+Controller pero integra yaw con física real: yaw_next = yaw - dx/cpd_real."""
     def __init__(self, factor: float = 1.0, config=None):
         self.factor = float(factor)
         self.backend = FakeBackend()
         self.emergency = EmergencyStop("f10", is_pressed=lambda: False)
         self.ctrl = Controller(self.backend, self.emergency, window_title=None, require_focus=False, focus_check=lambda: True)
         self.config = config
-        self.cpd = _get_cpd(config) if config else 33.7
+        self.cpd = _get_cpd(config) if config else 33.7  # nominal para logs; física usa CPD_REAL
         self.yaw = 0.0
         self.w_pressed = False
         self._mouse_events: List[Tuple[float,int]] = []
@@ -187,10 +188,12 @@ class FactorController:
         except Exception:
             pass
     def mouse_move(self, dx: float, dy: float, allow_large: bool = False):
+        # Física real: yaw_siguiente = yaw - dx / (36.4*factor)  (dx+ baja yaw)
         orig_dx = int(round(dx))
         lim = 310 if allow_large else 200
         clamped = max(-lim, min(lim, orig_dx))
-        deg = clamped / self.cpd * self.factor if self.cpd else 0
+        cpd_real = CPD_REAL * self.factor if self.factor else CPD_REAL
+        deg = -clamped / cpd_real if cpd_real else 0  # signo real invertido vs bug
         self.yaw = (self.yaw + deg) % 360
         try:
             self.ctrl.mouse_move(dx, dy, allow_large=allow_large)

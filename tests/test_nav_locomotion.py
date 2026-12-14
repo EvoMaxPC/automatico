@@ -166,9 +166,10 @@ def test_nodo_3_vecinos_barrido():
     moves = [e for e in backend.events if e[0]=='mouse_move']
     # cálculo esperado
     cpd = _get_counts_per_deg(FakeConfig())
-    exp_counts_0 = int(round(60 * cpd))      # ~2022
-    exp_counts_1 = int(round(-120 * cpd))    # ~-4044
-    exp_counts_2 = int(round(60 * cpd))      # ~2022
+    from cs2bot.nav.yaw import counts_for_yaw_delta as _c
+    exp_counts_0 = _c(60, cpd)      # -60*cpd con signo real => ~-2022
+    exp_counts_1 = _c(-120, cpd)    # +120*cpd => ~+4044
+    exp_counts_2 = _c(60, cpd)      # ~-2022
     # chunks por tramo con tope 200 y límite 12 por ráfaga
     def chunks_for(counts):
         return min(12, (abs(counts) + 199)//200) if counts !=0 else 0
@@ -190,8 +191,8 @@ def test_nodo_3_vecinos_barrido():
     sum2 = sum(int(m[1].split(',')[0]) for m in moves[exp_chunks_0+exp_chunks_1:])
     # primer tramo 60° => 2022 ±1
     assert abs(sum0 - exp_counts_0) <= 1, f"tramo0 sum {sum0} != {exp_counts_0}"
-    # segundo tramo -120° truncado a 12*200=2400 por límite ráfaga (queda resto para próximo tick)
-    exp_trunc_1 = -2400 if exp_counts_1 <0 else 2400
+    # segundo tramo -120° con signo real => +4044, truncado a +2400 por límite 12*200
+    exp_trunc_1 = 2400 if exp_counts_1 >0 else -2400
     assert abs(sum1 - exp_trunc_1) <= 1, f"tramo1 sum {sum1} != {exp_trunc_1} (truncado 12*200)"
     assert abs(sum2 - exp_counts_2) <= 1, f"tramo2 sum {sum2} != {exp_counts_2}"
     assert len(loco._pauses) >= 4
