@@ -170,8 +170,10 @@ class Policy:
         return self.rng.randint(-sweep, sweep)
 
     def _deg_to_counts(self, deg: float) -> int:
-        """Helper para convertir grados a counts usando FOV y capture_width."""
-        from cs2bot.agent.aim import deg_to_counts
+        """ÚNICA conversión yaw delta -> counts (navegación) con signo real dx=-deg*cpd.
+        Evidencia: dx positivo baja yaw, 2400 counts =>66° =>36.4 cpd (log 20261213_225318).
+        Prohibido duplicar fórmula; toda navegación debe pasar por aquí o por yaw.counts_for_yaw_delta."""
+        from cs2bot.nav.yaw import counts_for_yaw_delta
         cpx = getattr(self.cfg, "counts_per_px_x", None)
         if cpx is None:
             # intentar resolver desde config.yaml / calibration.json si Policy fue creada con AgentConfig() default
@@ -188,9 +190,13 @@ class Policy:
             except Exception:
                 pass
         if cpx is None:
-            raise RuntimeError(f"counts_per_px_x es None: falta calibración; config.yaml debe tener counts_per_px_x/y (actual {cpx}); si no hay runs/calibration.json, usar config valor 4.0")
+            raise RuntimeError(f"counts_per_px_x es None: falta calibración; config.yaml debe tener counts_per_px_x/y (actual {cpx})")
         fov = getattr(self.cfg, "fov_h_deg", 106.0)
-        return deg_to_counts(deg, fov, self._capture_width, cpx)
+        import math
+        f_px = (self._capture_width / 2.0) / math.tan(math.radians(fov / 2.0))
+        px_per_deg = f_px * math.pi / 180.0
+        cpd = float(cpx) * px_per_deg
+        return counts_for_yaw_delta(deg, cpd)
 
     def _counts_to_deg(self, counts: int) -> float:
         try:

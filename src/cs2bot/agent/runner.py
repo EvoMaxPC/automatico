@@ -1133,13 +1133,17 @@ def run_agent_loop(
                                         nav_diag_cmd_forward = False
                                     elif loco_res.get("turn"):
                                         nav_diag_phase = "turn"
-                                        # estimar cmd_dx desde error
+                                        # estimar cmd_dx desde error con signo real (centralizado)
                                         try:
-                                            from cs2bot.agent.aim import deg_to_counts
+                                            from cs2bot.nav.yaw import counts_for_yaw_delta
                                             cpx = getattr(effective_cfg, 'counts_per_px_x', 4.0)
                                             fov = float(getattr(effective_cfg, 'fov_h_deg', 106.0))
                                             w = int(cfg.capture.width)
-                                            nav_diag_cmd_dx = int(deg_to_counts(float(err or 0), fov, w, cpx))
+                                            import math as _m
+                                            f_px = (w/2.0)/_m.tan(_m.radians(fov/2.0))
+                                            px_per_deg = f_px * _m.pi/180.0
+                                            cpd = float(cpx)*px_per_deg
+                                            nav_diag_cmd_dx = counts_for_yaw_delta(float(err or 0), cpd)
                                         except: nav_diag_cmd_dx = 0
                                         nav_diag_cmd_forward = False
                                     elif loco_res.get("forward"):

@@ -5,6 +5,7 @@ import time
 from typing import List, Tuple, Optional, Any
 
 from cs2bot.control.controller import MAX_MOUSE_STEP, MAX_MOUSE_STEP_STUCK
+from cs2bot.nav.yaw import CPD_REAL_MEASURED, counts_for_yaw_delta
 
 def _normalize_angle(err: float) -> float:
     # error in [-180,180]
@@ -174,13 +175,10 @@ class Locomotion:
             return _get_counts_per_deg(self.config)
 
     def _mouse_turn(self, deg: float, now: float = 0.0, yaw_before: Optional[float] = None):
-        # closed-loop: espera nueva lectura antes de siguiente ráfaga (ver step waiting) y
-        # límite por error restante (chunk_limit) para no pasarse si cpd estimado ≈33.7
+        # ÚNICA conversión grados->counts para navegación (signo real: dx = -deg*cpd)
+        # Evidencia: dx positivo baja yaw, 2400 counts =>66° =>36.4 cpd
         cpd = self._get_effective_cpd() if hasattr(self, '_cpd_est') else _get_counts_per_deg(self.config)
-        # límite adicional por error restante: no girar más de lo pedido
-        remaining_error_deg = abs(deg)
-        # cpd efectivo para chunks: si factor 0.5, 2400 counts ≈35° por tick, cabe en 2.5s
-        counts = int(round(deg * cpd))
+        counts = counts_for_yaw_delta(deg, cpd)
         if counts == 0:
             return
         # guardar para estimación antes de chunk

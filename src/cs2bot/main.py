@@ -1831,7 +1831,14 @@ def nav_report(
         if e.get("state")!="PATROL" and e.get("action_state")!="PATROL":
             continue
         x=e.get("x",e.get("pos_x")); y=e.get("y",e.get("pos_y")); t=float(e.get("t",e.get("time",0)))
-        has_goal = e.get("nav_goal_area") is not None or e.get("nav_path_len",0)>0
+        # None-safe: campo ausente o None => sin dato, no rompe (P4)
+        nav_goal = e.get("nav_goal_area")
+        nav_len = e.get("nav_path_len")
+        # tratar None como 0/"sin dato": si ambos falsy/None => no goal
+        try:
+            has_goal = (nav_goal is not None) or (nav_len is not None and int(nav_len) > 0)
+        except (TypeError, ValueError):
+            has_goal = False
         if x is not None and y is not None:
             hist.append((t,float(x),float(y),has_goal))
     # sliding window 1.5s
@@ -1847,11 +1854,16 @@ def nav_report(
             if d<40:
                 stalls+=1
                 break
-    # max without goal
+    # max without goal (None-safe)
     max_without=0.0
     cur_start=None
     for e in entries:
-        has_goal = e.get("nav_goal_area") is not None or e.get("nav_path_len",0)>0
+        nav_goal = e.get("nav_goal_area")
+        nav_len = e.get("nav_path_len")
+        try:
+            has_goal = (nav_goal is not None) or (nav_len is not None and int(nav_len) > 0)
+        except (TypeError, ValueError):
+            has_goal = False
         t=float(e.get("t",e.get("time",0)))
         if not has_goal:
             if cur_start is None:
