@@ -55,8 +55,9 @@ def test_b_policy_usa_config_no_fallback():
     empty = AgentConfig()  # counts None
     assert empty.counts_per_px_x is None
     pol = Policy(empty, cfg.keys, rng=random.Random(0), clock=lambda:0, capture_width=1280)
-    # debe poder convertir 90° usando config.yaml 4.0 sin error
+    # debe poder convertir 90° usando config.yaml 4.0 sin error — signo real dx = -deg*cpd
     cnt = pol._deg_to_counts(90)
     f_px = (1280/2)/math.tan(math.radians(106/2))
     cpd = 4.0* f_px*math.pi/180
-    assert abs(cnt - 90*cpd) / (90*cpd) < 0.05
+    assert abs(abs(cnt) - 90*cpd) / (90*cpd) < 0.05
+    assert cnt < 0, "dx para +90° debe ser negativo (subir yaw: dx=-deg*cpd)"
