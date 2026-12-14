@@ -1729,17 +1729,32 @@ def nav_route(
 
 @app.command("nav-report")
 def nav_report(
-    log_path: Path = typer.Option(Path("runs/agent/log.jsonl"), "--log", help="Ruta a log.jsonl"),
+    log_path: Path = typer.Option(Path("runs/agent/log.jsonl"), "--log", help="Ruta a log.jsonl (archivo o carpeta)"),
     output: Path | None = typer.Option(None, "--output", "-o", help="Archivo salida (default stdout)"),
+    log_arg: Path | None = typer.Argument(None, help="Ruta a log.jsonl (archivo o carpeta) — alias posicional de --log"),
 ) -> None:
-    """Genera reporte navegación desde log.jsonl con thresholds fijos."""
+    """Genera reporte navegación desde log.jsonl con thresholds fijos. Acepta archivo o carpeta en --log o posicional."""
     import json, statistics, sys
-    # forzar stdout utf-8
     try:
         sys.stdout.reconfigure(encoding="utf-8")
     except Exception:
         pass
-    lp = Path(log_path)
+    # resolver --log vs posicional: si posicional dado, usa ese; si ambos, posicional gana
+    effective = Path(log_arg) if log_arg is not None else Path(log_path)
+    lp = Path(effective)
+    # si es carpeta, buscar log.jsonl dentro
+    if lp.is_dir():
+        cand = lp / "log.jsonl"
+        if cand.exists():
+            lp = cand
+        else:
+            # buscar cualquier log.jsonl recursivo? usar primero
+            found = list(lp.rglob("log.jsonl"))
+            if found:
+                lp = found[0]
+            else:
+                typer.secho(f"No existe log {lp} (carpeta sin log.jsonl)", fg=typer.colors.RED, err=True)
+                raise typer.Exit(code=1)
     if not lp.exists():
         typer.secho(f"No existe log {lp}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1)
@@ -1885,7 +1900,10 @@ def nav_report(
     for e in entries:
         a=e.get("nav_area")
         if a is not None:
-            visits.append((float(e.get("t",e.get("time",0)), int(a))))
+            try:
+                visits.append((float(e.get("t", e.get("time",0))), int(a)))
+            except (TypeError, ValueError):
+                continue
     # detect A-B-A immediate
     for i in range(len(visits)-2):
         t0,a0=visits[i]; t1,a1=visits[i+1]; t2,a2=visits[i+2]
